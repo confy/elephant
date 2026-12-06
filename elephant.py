@@ -60,6 +60,13 @@ CREATE VIEW outcomes AS
     LEFT JOIN events r ON r.ref = c.ref AND r.kind = 'tool_result'
     WHERE c.kind = 'tool_use' AND c.tool = 'Bash'
         AND c.text REGEXP '(^command: |&& |; |\| |\n|=\S+ )git (-C \S+ )?(commit|push|tag)\b';
+DROP VIEW IF EXISTS memory;
+CREATE VIEW memory AS
+    SELECT e.id, e.session_id, e.ts, s.cwd, e.tool,
+        substr(e.text, 12, instr(e.text, char(10)) - 12) AS path, e.text
+    FROM events e JOIN sessions s ON s.id = e.session_id
+    WHERE e.kind = 'tool_use' AND e.tool IN ('Write', 'Edit')
+        AND e.text REGEXP '^file_path: \S*/memory/[^/\n]+\.md\n';
 COMMIT;
 """
 

@@ -278,6 +278,29 @@ def test_outcomes_pair_parallel_calls(env):
     ]
 
 
+def test_memory_writes(env):
+    mem = "/home/u/.claude/projects/-work-a/memory"
+    calls = [
+        {"type": "tool_use", "name": "Write", "input": {"file_path": f"{mem}/cache.md", "content": "---\nname: c"}},
+        {
+            "type": "tool_use",
+            "name": "Edit",
+            "input": {"file_path": f"{mem}/MEMORY.md", "old_string": "a", "new_string": "b"},
+        },
+        {
+            "type": "tool_use",
+            "name": "Write",
+            "input": {"file_path": "/home/u/.claude/CLAUDE.md", "content": f"see {mem}/x.md\n"},
+        },
+        {"type": "tool_use", "name": "Read", "input": {"file_path": f"{mem}/cache.md"}},
+    ]
+    write(env / "s1.jsonl", user("remember the cache decision"), assistant(*calls))
+    assert db().execute("SELECT session_id, tool, path FROM memory").fetchall() == [
+        ("s1", "Write", f"{mem}/cache.md"),
+        ("s1", "Edit", f"{mem}/MEMORY.md"),
+    ]
+
+
 def test_migrates_db_without_ref(env):
     elephant.DB.parent.mkdir(parents=True, exist_ok=True)
     old = sqlite3.connect(elephant.DB)
