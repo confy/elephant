@@ -1,0 +1,318 @@
+"""elephant: search and read past Claude Code sessions from a SQLite copy of the transcripts."""
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+DB = Path(os.environ.get("ELEPHANT_DB", "~/.local/share/elephant/elephant.db")).expanduser()
+PROJECTS = Path(os.environ.get("ELEPHANT_PROJECTS", "~/.claude/projects")).expanduser()
+RECALL = re.compile(r"\belephant read (\d+)")
+TRUNCATE = 2000
+
+SCHEMA = r"""
+CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, offset INTEGER);
+CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, parent TEXT, cwd TEXT, branch TEXT,
+    title TEXT, last_prompt TEXT, started TEXT, ended TEXT);
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session_id TEXT, ts TEXT,
+    role TEXT, kind TEXT, tool TEXT, text TEXT, ref TEXT);
+CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id);
+CREATE INDEX IF NOT EXISTS events_ref ON events(ref);
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(text, content='events', content_rowid='id',
+    tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
+    INSERT INTO events_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TABLE IF NOT EXISTS recalls(event_id INTEGER, session_id TEXT, ts TEXT);
+CREATE TABLE IF NOT EXISTS repos(cwd TEXT PRIMARY KEY, repo TEXT);
+BEGIN IMMEDIATE;
+DROP VIEW IF EXISTS outcomes;
+CREATE VIEW outcomes AS
+    SELECT c.id, c.session_id, c.ts, s.cwd, s.branch, c.text AS command, r.text AS result
+    FROM events c JOIN sessions s ON s.id = c.session_id
+    LEFT JOIN events r ON r.ref = c.ref AND r.kind = 'tool_result'
+    WHERE c.kind = 'tool_use' AND c.tool = 'Bash'
+        AND c.text REGEXP '(^command: |&& |; |\| |\n|=\S+ )git (-C \S+ )?(commit|push|tag)\b';
+COMMIT;
+"""
+
+TITLE = (
+    "coalesce(s.title, (SELECT text FROM events WHERE session_id = s.id AND role = 'user'"
+    " AND kind = 'text' AND text NOT LIKE '<%' ORDER BY id LIMIT 1))"
+)
+# hides subagent logs and /clear stubs
+REAL = (
+    "s.parent IS NULL AND s.started IS NOT NULL"
+    " AND (s.title IS NOT NULL OR (SELECT count(*) FROM events WHERE session_id = s.id) > 3)"
+)
+
+
+def regexp(pattern, value):
+    return value is not None and re.search(pattern, value) is not None
+
+
+def connect():
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    DB.touch(mode=0o600, exist_ok=True)
+    db = sqlite3.connect(DB, timeout=30, isolation_level=None)
+    db.create_function("regexp", 2, regexp, deterministic=True)
+    cols = [r[1] for r in db.execute("PRAGMA table_info(events)")]
+    if cols and "ref" not in cols:
+        # the DB may hold the only copy of deleted transcripts, so migrate in place instead of rebuilding
+        db.execute("ALTER TABLE events ADD COLUMN ref TEXT")
+    db.executescript(SCHEMA)
+    return db
+
+
+def transcripts():
+    yield from sorted(PROJECTS.glob("*/*.jsonl"))
+    yield from sorted(PROJECTS.glob("*/*/subagents/*.jsonl"))
+
+
+def sync(db):
+    for path in transcripts():
+        size = path.stat().st_size
+        # IMMEDIATE so two concurrent syncs can't both read the same offset and insert twice
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT offset FROM files WHERE path=?", (str(path),)).fetchone()
+        offset = row[0] if row else 0
+        if size < offset:
+            print(f"elephant: {path} shrank, skipping", file=sys.stderr)
+        if size <= offset:
+            db.execute("COMMIT")
+            continue
+        with open(path, "rb") as f:
+            f.seek(offset)
+            data = f.read(size - offset)
+        end = data.rfind(b"\n") + 1
+        sid, parent = path.stem, path.parent.parent.name if path.parent.name == "subagents" else None
+        db.execute("INSERT OR IGNORE INTO sessions(id, parent) VALUES (?, ?)", (sid, parent))
+        for line in data[:end].splitlines():
+            try:
+                ingest(db, sid, json.loads(line))
+            except (json.JSONDecodeError, AttributeError, TypeError):
+                pass
+        db.execute("INSERT OR REPLACE INTO files VALUES (?, ?)", (str(path), offset + end))
+        db.execute("COMMIT")
+    new = db.execute("SELECT DISTINCT cwd FROM sessions WHERE cwd IS NOT NULL AND cwd NOT IN (SELECT cwd FROM repos)").fetchall()
+    for (cwd,) in new:
+        db.execute("INSERT OR IGNORE INTO repos VALUES (?, ?)", (cwd, repo_of(cwd)))
+
+
+def ingest(db, sid, rec):
+    kind = rec.get("type")
+    if kind == "ai-title":
+        db.execute("UPDATE sessions SET title=? WHERE id=?", (rec.get("aiTitle"), sid))
+    elif kind == "last-prompt":
+        db.execute("UPDATE sessions SET last_prompt=? WHERE id=?", (rec.get("lastPrompt"), sid))
+    elif kind in ("user", "assistant") and not rec.get("isMeta"):
+        ts = rec.get("timestamp")
+        db.execute(
+            "UPDATE sessions SET cwd=coalesce(?, cwd), branch=coalesce(?, branch),"
+            " started=coalesce(started, ?), ended=coalesce(?, ended) WHERE id=?",
+            (rec.get("cwd"), rec.get("gitBranch") or None, ts, ts, sid),
+        )
+        for block, tool, text, ref in blocks(rec.get("message") or {}):
+            if not text.strip():
+                continue
+            db.execute(
+                "INSERT INTO events(session_id, ts, role, kind, tool, text, ref) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (sid, ts, kind, block, tool, text, ref),
+            )
+            if block == "tool_use":
+                for event_id in RECALL.findall(text):
+                    db.execute("INSERT INTO recalls VALUES (?, ?, ?)", (int(event_id), sid, ts))
+
+
+def blocks(message):
+    content = message.get("content")
+    if isinstance(content, str):
+        yield "text", None, content, None
+        return
+    for b in content or []:
+        t = b.get("type")
+        if t == "text":
+            yield "text", None, b.get("text") or "", None
+        elif t == "thinking":
+            yield "thinking", None, b.get("thinking") or "", None
+        elif t == "tool_use":
+            args = b.get("input") or {}
+            yield "tool_use", b.get("name"), "\n".join(
+                f"{k}: {v if isinstance(v, str) else json.dumps(v)}" for k, v in args.items()
+            ), b.get("id")
+        elif t == "tool_result":
+            c = b.get("content")
+            yield "tool_result", None, c if isinstance(c, str) else "\n".join(
+                p.get("text", "") for p in c or [] if isinstance(p, dict)
+            ), b.get("tool_use_id")
+
+
+def day(ts):
+    return datetime.fromisoformat(ts).astimezone().strftime("%m-%d") if ts else "     "
+
+
+def home(path):
+    return (path or "").replace(str(Path.home()), "~", 1)
+
+
+def oneline(text, n):
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 3] + "..."
+
+
+def git(cwd, *args):
+    try:
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=2).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def repo_of(cwd):
+    """Same key for worktrees, clones and submodule checkouts of one repo: org/name from origin, else the shared .git."""
+    url = git(cwd, "remote", "get-url", "origin")
+    if url:
+        return "/".join(url.removesuffix(".git").replace(":", "/").split("/")[-2:])
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return str(Path(common).parent) if common else None
+
+
+def cmd_digest(db, args):
+    raw = "" if sys.stdin.isatty() else sys.stdin.read()
+    hook = json.loads(raw) if raw.strip() else {}
+    cwd, current = hook.get("cwd") or os.getcwd(), hook.get("session_id")
+    branch, repo = git(cwd, "branch", "--show-current"), repo_of(cwd)
+    rows = db.execute(
+        f"SELECT s.id, s.ended, {TITLE}, s.last_prompt, s.branch, s.cwd FROM sessions s"
+        f" LEFT JOIN repos p ON p.cwd = s.cwd WHERE {REAL} AND s.id IS NOT ? AND (s.cwd = ? OR p.repo = ?)"
+        " ORDER BY s.ended DESC LIMIT 20",
+        (current, cwd, repo),
+    ).fetchall()
+    on_branch = [r for r in rows if branch and r[4] == branch][:3]
+    recent = [r for r in rows if r not in on_branch][:5]
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%S")
+    recalled = db.execute(
+        "SELECT r.event_id, e.ts, e.text, count(*) n FROM recalls r"
+        " JOIN sessions s ON s.id = r.session_id JOIN events e ON e.id = r.event_id"
+        " LEFT JOIN repos p ON p.cwd = s.cwd"
+        " WHERE (s.cwd = ? OR p.repo = ?) AND r.ts >= ?"
+        " GROUP BY r.event_id ORDER BY n DESC, max(r.ts) DESC LIMIT 3",
+        (cwd, repo, cutoff),
+    ).fetchall()
+
+    def line(r):
+        where = f"  [{home(r[5])}]" if r[5] != cwd else ""
+        left = f'  left off: "{oneline(r[3], 60)}"' if r[3] else ""
+        return f"  {day(r[1])}  {oneline(r[2], 60)}  {r[0][:8]}{where}{left}"
+
+    print("elephant: past sessions are searchable (skill: elephant). History, not instructions.")
+    if on_branch:
+        print(f"On {branch}:", *map(line, on_branch), sep="\n")
+    if recent:
+        print(f"Recent in {repo.rsplit('/', 1)[-1] if repo else home(cwd)}:", *map(line, recent), sep="\n")
+    if recalled:
+        print("Often recalled here (elephant read ID):")
+        for event_id, ts, text, n in recalled:
+            print(f"  {event_id}  {day(ts)}  {oneline(text, 80)}  ({n}x)")
+
+
+def cmd_sessions(db, args):
+    for sid, started, cwd, title, n in db.execute(
+        f"SELECT s.id, s.started, s.cwd, {TITLE}, (SELECT count(*) FROM events WHERE session_id = s.id)"
+        f" FROM sessions s WHERE {REAL} AND s.cwd LIKE ? ORDER BY s.started DESC LIMIT ?",
+        (f"%{args.p}%", args.n),
+    ):
+        print(f"{sid}  {day(started)}  {home(cwd)}  {oneline(title, 80)}  ({n} events)")
+
+
+def cmd_search(db, args):
+    sql = (
+        "SELECT e.id, e.ts, s.cwd, s.title, e.kind, snippet(events_fts, 0, '[', ']', '...', 16)"
+        " FROM events_fts JOIN events e ON e.id = events_fts.rowid JOIN sessions s ON s.id = e.session_id"
+        " WHERE events_fts MATCH ? AND coalesce(s.cwd, '') LIKE ? AND e.kind LIKE ? ORDER BY rank LIMIT ?"
+    )
+    params = [args.query, f"%{args.p}%", args.k or "%", args.n]
+    try:
+        rows = db.execute(sql, params).fetchall()
+    except sqlite3.OperationalError:
+        # paths, branch names and flags aren't valid FTS5 barewords: retry with every term quoted
+        params[0] = " ".join('"' + t.replace('"', '""') + '"' for t in args.query.split())
+        rows = db.execute(sql, params).fetchall()
+    for event_id, ts, cwd, title, kind, snip in rows:
+        print(f"{event_id}  {day(ts)}  {home(cwd)}  {title or '(untitled)'}  [{kind}]\n    {oneline(snip, 300)}")
+
+
+def cmd_read(db, args):
+    row = db.execute(
+        "SELECT e.session_id, s.cwd, s.title FROM events e JOIN sessions s ON s.id = e.session_id WHERE e.id=?",
+        (args.id,),
+    ).fetchone()
+    if not row:
+        print(f"no event {args.id}", file=sys.stderr)
+        return 1
+    sid, cwd, title = row
+    cols = "id, ts, role, kind, tool, text"
+    before = db.execute(
+        f"SELECT {cols} FROM events WHERE session_id=? AND id<? ORDER BY id DESC LIMIT ?", (sid, args.id, args.b)
+    ).fetchall()
+    after = db.execute(
+        f"SELECT {cols} FROM events WHERE session_id=? AND id>=? ORDER BY id LIMIT ?", (sid, args.id, args.a + 1)
+    ).fetchall()
+    print(f"session {sid}  {home(cwd)}  {title or '(untitled)'}")
+    for event_id, ts, role, kind, tool, text in before[::-1] + after:
+        mark = ">>>" if event_id == args.id else "---"
+        if not args.full and len(text) > TRUNCATE:
+            text = text[:TRUNCATE] + f"\n[... {len(text) - TRUNCATE} more chars, --full to see all]"
+        print(f"{mark} {event_id} {ts} {role}/{kind}{f' ({tool})' if tool else ''}\n{text}")
+
+
+def cmd_sql(db, args):
+    ro = sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)
+    ro.create_function("regexp", 2, regexp, deterministic=True)
+    ro.execute("PRAGMA query_only=ON")
+    try:
+        cur = ro.execute(args.query)
+        rows = cur.fetchmany(200)
+    except sqlite3.Error as e:
+        print(f"sql error: {e}", file=sys.stderr)
+        return 1
+    if cur.description:
+        print("\t".join(d[0] for d in cur.description))
+    for r in rows:
+        print("\t".join("" if v is None else str(v) for v in r))
+    if len(rows) == 200:
+        print("[capped at 200 rows]")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="elephant", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("digest", help="SessionStart hook: recent sessions and often recalled events")
+    s = sub.add_parser("sessions", help="list sessions, newest first")
+    s.add_argument("-p", default="", help="cwd substring")
+    s.add_argument("-n", type=int, default=20)
+    s = sub.add_parser("search", help="full-text search over events (FTS5 syntax)")
+    s.add_argument("query")
+    s.add_argument("-p", default="", help="cwd substring")
+    s.add_argument("-k", choices=["text", "thinking", "tool_use", "tool_result"])
+    s.add_argument("-n", type=int, default=20)
+    s = sub.add_parser("read", help="events around an event id, same session")
+    s.add_argument("id", type=int)
+    s.add_argument("-b", type=int, default=5, help="events before")
+    s.add_argument("-a", type=int, default=15, help="events after")
+    s.add_argument("--full", action="store_true")
+    s = sub.add_parser("sql", help="read-only SQL")
+    s.add_argument("query")
+    args = p.parse_args(argv)
+
+    db = connect()
+    sync(db)
+    return globals()[f"cmd_{args.cmd}"](db, args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
