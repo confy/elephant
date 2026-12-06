@@ -1,37 +1,52 @@
 # elephant
 
-Memory for Claude Code that never forgets. It copies every transcript in `~/.claude/projects` into one SQLite DB, append-only, and gives the agent a CLI to search it.
+A layered memory system for LLMs. Elephant copies every transcript in `~/.claude/projects` into one SQLite database and gives Claude a CLI to search and read it.
 
-- **L0**: a SessionStart hook prints sessions on the current branch, where each left off, and the events recalled most often in this repo. A repo is matched by its origin, so worktrees, clones and submodule checkouts count as one.
+Based on findings in [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory) - search over raw logs beats curated memory.
+
+## How it works
+
+- **L0**: at session start, a hook prints recent sessions in this repo and on this branch, where each left off, and the events recalled most often. Worktrees, clones and submodule checkouts of one repo count as one.
 - **L1**: `search` (FTS5 snippets), `sessions` (AI titles), and the `outcomes` view (git commits, pushes and tags with their output).
 - **L2**: `read` and read-only `sql` over the full event log.
 
-Based on [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory): search over raw logs beats curated memory, and the gap grows with model strength.
+Every command syncs new transcript lines first, so results include the current session.
 
 ## Install
 
-Needs Python 3.11+ as `python3`, nothing else.
+Needs Python 3.11+ as `python3`. No other dependencies.
 
 ```sh
 claude plugin marketplace add confy/elephant
 claude plugin install elephant@elephant
 ```
 
-The plugin adds the skill, the `elephant` command, and a SessionStart hook that runs `elephant digest`. The first session start backfills every transcript.
+The plugin adds the `elephant` skill and command, and a SessionStart hook. The first session after install backfills every existing transcript.
 
-To use elephant instead of Claude Code's auto memory, add to `~/.claude/settings.json`:
+To use Elephant in place of Claude Code's auto memory, add this to `~/.claude/settings.json`:
 
 ```json
 { "env": { "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1" } }
 ```
 
-The DB lives at `~/.local/share/elephant/elephant.db` (override with `ELEPHANT_DB`). Claude Code deletes transcripts after 30 days, but the DB keeps them. 
+## Usage
 
-Known token formats (private keys, AWS, GitHub, Slack, Atlassian, Vault, JWTs), URL passwords and high-entropy `token=`/`password=` values are redacted on ingest. Anything else a tool printed stays.
+Claude runs these through the skill. You can run them too.
 
-## Commands
+```sh
+elephant search "flaky test" -p myrepo   # best hit per session
+elephant read 14831                      # events around a hit
+elephant sessions -p myrepo              # session titles, newest first
+elephant sql "SELECT * FROM outcomes"    # read-only SQL
+```
 
-Claude runs these through the skill. See [skills/elephant/SKILL.md](skills/elephant/SKILL.md) for the commands and schema.
+[skills/elephant/SKILL.md](skills/elephant/SKILL.md) lists every flag and the schema.
+
+## Data
+
+The database is at `~/.local/share/elephant/elephant.db`. Set `ELEPHANT_DB` to move it. Elephant never deletes sessions from it.
+
+Known token formats (private keys, AWS, GitHub, Slack, Atlassian, Vault, JWTs), URL passwords and high-entropy `token=`/`password=` values are redacted on ingest. Anything else a tool printed is stored as is, so treat the database like your shell history.
 
 ## Develop
 
