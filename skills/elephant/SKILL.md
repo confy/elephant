@@ -5,7 +5,7 @@ description: Search and read past Claude Code sessions, every transcript kept in
 
 # elephant
 
-Every Claude Code session on this machine is in one SQLite DB: user and assistant messages, thinking, tool calls and tool output. The DB syncs on every call, so it includes the current session.
+Every Claude Code session on this machine is in one SQLite DB: user and assistant messages, thinking, tool calls and tool output. The DB syncs on every call. `search` and `sessions` leave out the current session; `sql` and `read` include it.
 
 ## Commands
 
@@ -21,7 +21,7 @@ elephant sql "SELECT ..."
 - `search` shows the best hit per session and how many more it has. `--all` lists every hit.
 - `-p` (search and sessions) matches the cwd or the repo (org/name), so `-p lumotive-lidar-sdk` finds every checkout of it.
 - `-k text` keeps to prose (what was said and decided). `-k tool_result` finds what commands printed.
-- `-r assistant` drops the user's prompts and pastes. Tool output counts as `user`.
+- `-r assistant` drops the user's prompts and pastes. Tool output counts as `user`, so `-k text -r user` is only what the user typed.
 - `sql` is read-only and capped at 200 rows. Use it for timelines, counts and joins.
 - Done or only discussed? Check `outcomes`: every git commit, push and tag with its output (SHA, branch, rejection). Confirm against `git log` in the repo.
 - `repos` maps each cwd to its repo (org/name from origin), so worktrees, clones and submodule checkouts of one repo join together.

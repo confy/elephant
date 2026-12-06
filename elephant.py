@@ -288,8 +288,8 @@ def cmd_sessions(db, args):
     for sid, started, cwd, title, n in db.execute(
         f"SELECT s.id, s.started, s.cwd, {TITLE}, (SELECT count(*) FROM events WHERE session_id = s.id)"
         f" FROM sessions s LEFT JOIN repos p ON p.cwd = s.cwd WHERE {REAL}"
-        " AND (s.cwd LIKE ?1 OR coalesce(p.repo, '') LIKE ?1) ORDER BY s.started DESC LIMIT ?2",
-        (f"%{args.p}%", args.n),
+        " AND (s.cwd LIKE ?1 OR coalesce(p.repo, '') LIKE ?1) AND s.id IS NOT ?3 ORDER BY s.started DESC LIMIT ?2",
+        (f"%{args.p}%", args.n, os.environ.get("CLAUDE_CODE_SESSION_ID")),
     ):
         print(f"{sid}  {day(started)}  {home(cwd)}  {oneline(title, 80)}  ({n} events)")
 
@@ -302,12 +302,13 @@ def cmd_search(db, args):
         " FROM events_fts JOIN events e ON e.id = events_fts.rowid JOIN sessions s ON s.id = e.session_id"
         " LEFT JOIN repos p ON p.cwd = s.cwd"
         " WHERE events_fts MATCH ?1 AND (coalesce(s.cwd, '') LIKE ?2 OR coalesce(p.repo, '') LIKE ?2)"
-        " AND e.kind LIKE ?3 AND e.role LIKE ?4)"
+        " AND e.kind LIKE ?3 AND e.role LIKE ?4 AND coalesce(s.parent, s.id) IS NOT ?7)"
         " WHERE nth = 1 OR ?5 ORDER BY rank LIMIT ?6)"
         " SELECT top.id, ts, cwd, title, kind, snippet(events_fts, 0, '[', ']', '...', 40), hits"
         " FROM top JOIN events_fts ON events_fts.rowid = top.id WHERE events_fts MATCH ?1 ORDER BY top.rank"
     )
-    params = [args.query, f"%{args.p}%", args.k or "%", args.r or "%", args.all, args.n]
+    current = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    params = [args.query, f"%{args.p}%", args.k or "%", args.r or "%", args.all, args.n, current]
     try:
         rows = db.execute(sql, params).fetchall()
     except sqlite3.OperationalError:

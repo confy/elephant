@@ -61,6 +61,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(elephant, "DB", tmp_path / "e.db")
     monkeypatch.setattr(elephant, "PROJECTS", tmp_path / "projects")
     monkeypatch.setattr(elephant, "git", fake_git)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     return tmp_path / "projects" / "-work-a"
 
 
@@ -168,6 +169,18 @@ def test_search_groups_by_session(env, capsys):
     assert "pasted" not in out and "clone" not in out and "check one" in out
     elephant.main(["search", "bounds", "-p", "org/a"])  # repo match reaches a checkout whose path doesn't contain it
     assert "/clone/a" in capsys.readouterr().out
+
+
+def test_search_skips_current_session(env, capsys, monkeypatch):
+    write(env / "s1.jsonl", user("bounds in the current session"))
+    write(env / "s1" / "subagents" / "agent-x.jsonl", user("bounds in its subagent"))
+    write(env / "s2.jsonl", user("bounds earlier"), *[user("more")] * 3)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    elephant.main(["search", "bounds"])
+    out = capsys.readouterr().out
+    assert "earlier" in out and "current" not in out and "subagent" not in out
+    elephant.main(["sessions"])
+    assert "s2" in (out := capsys.readouterr().out) and "s1" not in out
 
 
 def test_sessions(env, capsys):
