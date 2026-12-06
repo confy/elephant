@@ -1,6 +1,5 @@
 {
   "name": "elephant",
-  "version": "0.1.0",
   "description": "Search and read past Claude Code sessions from a SQLite copy of the transcripts",
   "author": {
     "name": "Adrian McFarlane"
