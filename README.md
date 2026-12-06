@@ -25,7 +25,9 @@ To use elephant instead of Claude Code's auto memory, add to `~/.claude/settings
 { "env": { "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1" } }
 ```
 
-The DB lives at `~/.local/share/elephant/elephant.db` (override with `ELEPHANT_DB`). Claude Code deletes transcripts after 30 days, but the DB keeps them, including any secret a tool printed.
+The DB lives at `~/.local/share/elephant/elephant.db` (override with `ELEPHANT_DB`). Claude Code deletes transcripts after 30 days, but the DB keeps them. 
+
+Known token formats (private keys, AWS, GitHub, Slack, Atlassian, Vault, JWTs), URL passwords and high-entropy `token=`/`password=` values are redacted on ingest. Anything else a tool printed stays.
 
 ## Commands
 

@@ -255,3 +255,60 @@ def test_migrates_db_without_ref(env):
     d = elephant.connect()
     assert "ref" in [r[1] for r in d.execute("PRAGMA table_info(events)")]
     assert d.execute("SELECT text FROM events").fetchall() == [("kept",)]
+
+
+# built at runtime so the fixtures don't trip secret scanners
+GH = "ghp_" + "a1B2" * 9
+AWS_ID, AWS_SECRET = "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        (f"push with {GH} now", "push with [REDACTED] now"),
+        (f"aws_access_key_id = {AWS_ID}", "aws_access_key_id = [REDACTED]"),
+        (f"aws_secret_access_key={AWS_SECRET}", "aws_secret_access_key=[REDACTED]"),
+        ('"API_TOKEN": "x9Kq2LmZ7vRt4WpN8sYc"', '"API_TOKEN": "[REDACTED]"'),
+        ("Authorization: Bearer x9Kq2LmZ7vRt4WpN8sYc", "Authorization: Bearer [REDACTED]"),
+        ("postgresql://app:hunter22@db:5432/x", "postgresql://app:[REDACTED]@db:5432/x"),
+        ("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\nok", "[REDACTED]\nok"),
+    ],
+)
+def test_redact(text, want):
+    assert elephant.redact(text) == want
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token_env=DEPLOY_TOKEN_NAME",
+        "token = load_token_from_keyring()",
+        "api_token: ~/.config/app/api_token",
+        "https://oauth2:${GIT_TOKEN}@git.example.com/org/repo",
+        "https://<user>:<pw>@host",
+        "password=$DB_PASSWORD",
+    ],
+)
+def test_redact_leaves_lookalikes(text):
+    assert elephant.redact(text) == text
+
+
+def test_ingest_redacts(env):
+    write(env / "s1.jsonl", user(f"use {GH}"), {"type": "last-prompt", "lastPrompt": f"again {GH}"})
+    d = db()
+    assert d.execute("SELECT text FROM events").fetchall() == [("use [REDACTED]",)]
+    assert d.execute("SELECT last_prompt FROM sessions").fetchone() == ("again [REDACTED]",)
+
+
+def test_scrubs_existing_db(env):
+    write(env / "s1.jsonl", user("plain"))
+    db().close()
+    raw = sqlite3.connect(elephant.DB)
+    raw.execute("INSERT INTO events(session_id, text) VALUES ('s1', ?)", (f"leaked {GH}",))
+    raw.execute("PRAGMA user_version=0")
+    raw.commit()
+    raw.close()
+    d = elephant.connect()
+    assert d.execute("SELECT text FROM events ORDER BY id").fetchall() == [("plain",), ("leaked [REDACTED]",)]
+    assert d.execute("SELECT count(*) FROM events_fts WHERE events_fts MATCH ?", (f'"{GH}"',)).fetchone() == (0,)
+    assert GH.encode() not in elephant.DB.read_bytes()

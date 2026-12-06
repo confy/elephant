@@ -2,11 +2,13 @@
 
 import argparse
 import json
+import math
 import os
 import re
 import sqlite3
 import subprocess
 import sys
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,6 +16,26 @@ DB = Path(os.environ.get("ELEPHANT_DB", "~/.local/share/elephant/elephant.db")).
 PROJECTS = Path(os.environ.get("ELEPHANT_PROJECTS", "~/.claude/projects")).expanduser()
 RECALL = re.compile(r"\belephant read (\d+)")
 TRUNCATE = 2000
+# bump when the patterns change so connect() re-scrubs stored text
+REDACT_VERSION = 1
+TOKEN = re.compile(
+    r"-----BEGIN[A-Z ]*PRIVATE KEY-----.*?(?:-----END[A-Z ]*PRIVATE KEY-----|\Z)"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9]{36,}|\bgithub_pat_\w{60,}|\bglpat-[\w-]{20,}"
+    r"|\bxox[abposr]-[A-Za-z0-9-]{10,}"
+    r"|\bsk-[\w-]{32,}"
+    r"|\bAT(?:ATT|BB)[\w=-]{20,}"
+    r"|\bhv[sbr]\.[\w-]{20,}"
+    r"|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}"
+    r"|\bAIza[\w-]{35}"
+    r"|\b[rs]k_live_[0-9A-Za-z]{20,}",
+    re.S,
+)
+KEYED = re.compile(
+    r"(?i)(\b(?:bearer\s+|[\w.-]*(?:password|passwd|secret|token|api_?key|access_?key|credential)s?\b[\"']?\s*[=:]\s*[\"']?))"
+    r"([\w+/=.~-]{16,})"
+)
+URL_CREDS = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s:@$<*{][^/\s@]{2,})(@)")
 
 SCHEMA = r"""
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, offset INTEGER);
@@ -52,6 +74,22 @@ REAL = (
 )
 
 
+def secret_like(value):
+    """Long, mixed letters and digits, high entropy: rules out identifiers like token_env and paths."""
+    if value[0] in "./~" or not (re.search(r"\d", value) and re.search(r"[A-Za-z]", value)):
+        return False
+    n = len(value)
+    return -sum(c / n * math.log2(c / n) for c in Counter(value).values()) >= 3.5
+
+
+def redact(text):
+    if not text:
+        return text
+    text = TOKEN.sub("[REDACTED]", text)
+    text = KEYED.sub(lambda m: m[1] + "[REDACTED]" if secret_like(m[2]) else m[0], text)
+    return URL_CREDS.sub(r"\1[REDACTED]\3", text)
+
+
 def regexp(pattern, value):
     return value is not None and re.search(pattern, value) is not None
 
@@ -66,7 +104,25 @@ def connect():
         # the DB may hold the only copy of deleted transcripts, so migrate in place instead of rebuilding
         db.execute("ALTER TABLE events ADD COLUMN ref TEXT")
     db.executescript(SCHEMA)
+    scrub(db)
     return db
+
+
+def scrub(db):
+    """Redact text stored before the current patterns, then drop the old values from the FTS index and free pages."""
+    db.execute("BEGIN IMMEDIATE")
+    if db.execute("PRAGMA user_version").fetchone()[0] >= REDACT_VERSION:
+        db.execute("COMMIT")
+        return
+    for table, col in (("events", "text"), ("sessions", "title"), ("sessions", "last_prompt")):
+        rows = db.execute(f"SELECT rowid, {col} FROM {table} WHERE {col} IS NOT NULL").fetchall()
+        db.executemany(
+            f"UPDATE {table} SET {col}=? WHERE rowid=?", [(new, r) for r, old in rows if (new := redact(old)) != old]
+        )
+    db.execute("INSERT INTO events_fts(events_fts) VALUES('rebuild')")
+    db.execute(f"PRAGMA user_version={REDACT_VERSION}")
+    db.execute("COMMIT")
+    db.execute("VACUUM")
 
 
 def transcripts():
@@ -109,9 +165,9 @@ def sync(db):
 def ingest(db, sid, rec):
     kind = rec.get("type")
     if kind == "ai-title":
-        db.execute("UPDATE sessions SET title=? WHERE id=?", (rec.get("aiTitle"), sid))
+        db.execute("UPDATE sessions SET title=? WHERE id=?", (redact(rec.get("aiTitle")), sid))
     elif kind == "last-prompt":
-        db.execute("UPDATE sessions SET last_prompt=? WHERE id=?", (rec.get("lastPrompt"), sid))
+        db.execute("UPDATE sessions SET last_prompt=? WHERE id=?", (redact(rec.get("lastPrompt")), sid))
     elif kind in ("user", "assistant") and not rec.get("isMeta"):
         ts = rec.get("timestamp")
         db.execute(
@@ -124,7 +180,7 @@ def ingest(db, sid, rec):
                 continue
             db.execute(
                 "INSERT INTO events(session_id, ts, role, kind, tool, text, ref) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (sid, ts, kind, block, tool, text, ref),
+                (sid, ts, kind, block, tool, redact(text), ref),
             )
             if block == "tool_use":
                 for event_id in RECALL.findall(text):
