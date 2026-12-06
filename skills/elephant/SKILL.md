@@ -10,15 +10,18 @@ Every Claude Code session on this machine is in one SQLite DB: user and assistan
 ## Commands
 
 ```
-elephant search QUERY [-p CWD_SUBSTR] [-k text|thinking|tool_use|tool_result] [-n 20]
+elephant search QUERY [-p CWD_OR_REPO] [-k text|thinking|tool_use|tool_result] [-r user|assistant] [--all] [-n 20]
 elephant read ID [-b 5] [-a 15] [--full]
-elephant sessions [-p CWD_SUBSTR] [-n 20]
+elephant sessions [-p CWD_OR_REPO] [-n 20]
 elephant sql "SELECT ..."
 ```
 
 - Start with `search`, then `read` the ids that look right. `read` shows the events around an id in the same session.
 - `search` uses FTS5: `"exact phrase"`, `a OR b`, `NEAR(a b, 10)`, `prefix*`. A query with paths or dashes falls back to quoting every term.
+- `search` shows the best hit per session and how many more it has. `--all` lists every hit.
+- `-p` (search and sessions) matches the cwd or the repo (org/name), so `-p lumotive-lidar-sdk` finds every checkout of it.
 - `-k text` keeps to prose (what was said and decided). `-k tool_result` finds what commands printed.
+- `-r assistant` drops the user's prompts and pastes. Tool output counts as `user`.
 - `sql` is read-only and capped at 200 rows. Use it for timelines, counts and joins.
 - Done or only discussed? Check `outcomes`: every git commit, push and tag with its output (SHA, branch, rejection). Confirm against `git log` in the repo.
 - `repos` maps each cwd to its repo (org/name from origin), so worktrees, clones and submodule checkouts of one repo join together.

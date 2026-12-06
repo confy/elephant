@@ -287,7 +287,8 @@ def cmd_digest(db, args):
 def cmd_sessions(db, args):
     for sid, started, cwd, title, n in db.execute(
         f"SELECT s.id, s.started, s.cwd, {TITLE}, (SELECT count(*) FROM events WHERE session_id = s.id)"
-        f" FROM sessions s WHERE {REAL} AND s.cwd LIKE ? ORDER BY s.started DESC LIMIT ?",
+        f" FROM sessions s LEFT JOIN repos p ON p.cwd = s.cwd WHERE {REAL}"
+        " AND (s.cwd LIKE ?1 OR coalesce(p.repo, '') LIKE ?1) ORDER BY s.started DESC LIMIT ?2",
         (f"%{args.p}%", args.n),
     ):
         print(f"{sid}  {day(started)}  {home(cwd)}  {oneline(title, 80)}  ({n} events)")
@@ -295,19 +296,27 @@ def cmd_sessions(db, args):
 
 def cmd_search(db, args):
     sql = (
-        "SELECT e.id, e.ts, s.cwd, s.title, e.kind, snippet(events_fts, 0, '[', ']', '...', 16)"
+        "WITH top AS (SELECT * FROM (SELECT e.id, e.ts, s.cwd, s.title, e.kind, rank,"
+        " row_number() OVER (PARTITION BY e.session_id ORDER BY rank) nth,"
+        " count(*) OVER (PARTITION BY e.session_id) hits"
         " FROM events_fts JOIN events e ON e.id = events_fts.rowid JOIN sessions s ON s.id = e.session_id"
-        " WHERE events_fts MATCH ? AND coalesce(s.cwd, '') LIKE ? AND e.kind LIKE ? ORDER BY rank LIMIT ?"
+        " LEFT JOIN repos p ON p.cwd = s.cwd"
+        " WHERE events_fts MATCH ?1 AND (coalesce(s.cwd, '') LIKE ?2 OR coalesce(p.repo, '') LIKE ?2)"
+        " AND e.kind LIKE ?3 AND e.role LIKE ?4)"
+        " WHERE nth = 1 OR ?5 ORDER BY rank LIMIT ?6)"
+        " SELECT top.id, ts, cwd, title, kind, snippet(events_fts, 0, '[', ']', '...', 40), hits"
+        " FROM top JOIN events_fts ON events_fts.rowid = top.id WHERE events_fts MATCH ?1 ORDER BY top.rank"
     )
-    params = [args.query, f"%{args.p}%", args.k or "%", args.n]
+    params = [args.query, f"%{args.p}%", args.k or "%", args.r or "%", args.all, args.n]
     try:
         rows = db.execute(sql, params).fetchall()
     except sqlite3.OperationalError:
         # paths, branch names and flags aren't valid FTS5 barewords: retry with every term quoted
         params[0] = " ".join('"' + t.replace('"', '""') + '"' for t in args.query.split())
         rows = db.execute(sql, params).fetchall()
-    for event_id, ts, cwd, title, kind, snip in rows:
-        print(f"{event_id}  {day(ts)}  {home(cwd)}  {title or '(untitled)'}  [{kind}]\n    {oneline(snip, 300)}")
+    for event_id, ts, cwd, title, kind, snip, hits in rows:
+        more = f"  (+{hits - 1} more)" if hits > 1 and not args.all else ""
+        print(f"{event_id}  {day(ts)}  {home(cwd)}  {title or '(untitled)'}  [{kind}]{more}\n    {oneline(snip, 600)}")
 
 
 def cmd_read(db, args):
@@ -357,12 +366,14 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("digest", help="SessionStart hook: recent sessions and often recalled events")
     s = sub.add_parser("sessions", help="list sessions, newest first")
-    s.add_argument("-p", default="", help="cwd substring")
+    s.add_argument("-p", default="", help="cwd or repo substring")
     s.add_argument("-n", type=int, default=20)
     s = sub.add_parser("search", help="full-text search over events (FTS5 syntax)")
     s.add_argument("query")
-    s.add_argument("-p", default="", help="cwd substring")
+    s.add_argument("-p", default="", help="cwd or repo substring")
     s.add_argument("-k", choices=["text", "thinking", "tool_use", "tool_result"])
+    s.add_argument("-r", choices=["user", "assistant"], help="tool results count as user")
+    s.add_argument("--all", action="store_true", help="every hit, not one per session")
     s.add_argument("-n", type=int, default=20)
     s = sub.add_parser("read", help="events around an event id, same session")
     s.add_argument("id", type=int)

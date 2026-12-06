@@ -151,6 +151,25 @@ def test_search_and_read(env, capsys):
     elephant.main(["search", "-p", "/work/a", "--", "-weird/path:x"])  # invalid FTS5 syntax falls back to quoting
 
 
+def test_search_groups_by_session(env, capsys):
+    write(
+        env / "s1.jsonl",
+        user("bounds pasted from review"),
+        assistant({"type": "text", "text": "bounds check one"}, {"type": "text", "text": "bounds check two"}),
+    )
+    write(env / "s2.jsonl", user("bounds in a clone", cwd="/clone/a"))
+    elephant.main(["search", "bounds"])
+    out = capsys.readouterr().out.splitlines()[::2]
+    assert len(out) == 2 and any("(+2 more)" in line for line in out)
+    elephant.main(["search", "bounds", "--all"])
+    assert len(capsys.readouterr().out.splitlines()) == 8
+    elephant.main(["search", "bounds", "-r", "assistant", "--all"])
+    out = capsys.readouterr().out
+    assert "pasted" not in out and "clone" not in out and "check one" in out
+    elephant.main(["search", "bounds", "-p", "org/a"])  # repo match reaches a checkout whose path doesn't contain it
+    assert "/clone/a" in capsys.readouterr().out
+
+
 def test_sessions(env, capsys):
     title = lambda t: {"type": "ai-title", "aiTitle": t}
     write(env / "s1.jsonl", user("x", ts=iso(2)), title("Old work"))
@@ -162,6 +181,10 @@ def test_sessions(env, capsys):
     out = capsys.readouterr().out
     assert out.index("New work") < out.index("Old work")
     assert "subagent" not in out and "stub" not in out and "Elsewhere" not in out
+    write(env / "c.jsonl", user("x", cwd="/clone/a"), title("Clone work"))
+    elephant.main(["sessions", "-p", "org/a"])
+    out = capsys.readouterr().out
+    assert "Clone work" in out and "Elsewhere" not in out
 
 
 def test_sql_is_read_only(env):
