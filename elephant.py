@@ -66,7 +66,14 @@ CREATE VIEW memory AS
     FROM (SELECT e.*, s.cwd, substr(e.text, instr(e.text, 'file_path: ') + 11) AS rest
         FROM events e JOIN sessions s ON s.id = e.session_id
         WHERE e.kind = 'tool_use' AND e.tool IN ('Write', 'Edit')
-            AND e.text REGEXP '^(replace_all: \S+\n)?file_path: \S*/memory/[^/\n]+\.md\n');
+            AND e.text REGEXP '^(replace_all: \S+\n)?file_path: \S*/memory/[^/\n]+\.md\n')
+    UNION ALL
+    SELECT e.id, e.session_id, e.ts, s.cwd, e.tool, NULL, e.text
+    FROM events e JOIN sessions s ON s.id = e.session_id
+    WHERE e.kind = 'tool_use' AND e.tool = 'Bash'
+        AND e.text REGEXP 'memory/[\w.-]+\.md\b|\.claude/projects/[^/\s]+/memory\b|/\s*[''"]memory[''"]'
+        AND e.text REGEXP '\bsed\s+(-\S+\s+)*-i|\bperl\s+-\S*i|(^|[\s;&|(])(mv|rm|cp|tee|git mv|git rm)\s|[^0-9&>]>>?\s*\S*\.md\b|write_text|unlink|open\([^)]*[''"][wa]'
+    ORDER BY ts, id;
 COMMIT;
 """
 

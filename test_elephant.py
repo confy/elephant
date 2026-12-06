@@ -293,12 +293,24 @@ def test_memory_writes(env):
             "input": {"file_path": "/home/u/.claude/CLAUDE.md", "content": f"see {mem}/x.md\n"},
         },
         {"type": "tool_use", "name": "Read", "input": {"file_path": f"{mem}/cache.md"}},
+        bash(f"sed -i 's/a/b/' {mem}/cache.md"),
+        bash(f"echo '- [cache](cache.md)' >> {mem}/MEMORY.md"),
+        bash(f"cd {mem} && rm old.md stale.md"),
+        bash("cd ~/.claude/projects && python3 - <<'EOF'\n(P/d/'memory'/'x.md').unlink()\nEOF"),
+        bash(f"cat {mem}/cache.md 2>&1 | head"),
+        bash("python3 -c \"open('out.json','w').write(str({'type': 'memory'}))\""),
     ]
     write(env / "s1.jsonl", user("remember the cache decision"), assistant(*calls))
-    assert db().execute("SELECT session_id, tool, path FROM memory").fetchall() == [
-        ("s1", "Write", f"{mem}/cache.md"),
-        ("s1", "Edit", f"{mem}/MEMORY.md"),
+    rows = db().execute("SELECT tool, path, text FROM memory").fetchall()
+    assert [r[:2] for r in rows] == [
+        ("Write", f"{mem}/cache.md"),
+        ("Edit", f"{mem}/MEMORY.md"),
+        ("Bash", None),
+        ("Bash", None),
+        ("Bash", None),
+        ("Bash", None),
     ]
+    assert "rm old.md" in rows[4][2]
 
 
 def test_migrates_db_without_ref(env):

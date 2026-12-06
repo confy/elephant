@@ -24,7 +24,7 @@ elephant sql "SELECT ..."
 - `-r assistant` drops the user's prompts and pastes. Tool output counts as `user`, so `-k text -r user` is only what the user typed.
 - `sql` is read-only and capped at 200 rows. Use it for timelines, counts and joins.
 - Done or only discussed? Check `outcomes`: every git commit, push and tag with its output (SHA, branch, rejection). Confirm against `git log` in the repo.
-- Why does a memory note say what it says? Its frontmatter `originSessionId` is the session that wrote it. `memory` lists every Write and Edit to a `memory/*.md` file; `read` the id for the conversation behind it, or list a note's ids to see how it changed.
+- Why does a memory note say what it says? Its frontmatter `originSessionId` is the session that wrote it. `memory` lists every Write and Edit to a `memory/*.md` file, and every Bash command that changes one (sed -i, mv, rm, redirects, inline Python). `read` the id for the conversation behind it. Bash rows have no `path`, so find a note's full history with `text LIKE '%<name>%'`.
 - `repos` maps each cwd to its repo (org/name from origin), so worktrees, clones and submodule checkouts of one repo join together.
 
 ## Schema
@@ -37,7 +37,7 @@ events_fts(text)                                     -- FTS5 over events.text, r
 recalls(event_id, session_id, ts)                    -- each `elephant read ID` an agent ran
 repos(cwd, repo)                                     -- repo is org/name, or the repo path if it has no remote
 outcomes(id, session_id, ts, cwd, branch, command, result)  -- view: git commit/push/tag + output
-memory(id, session_id, ts, cwd, tool, path, text)    -- view: Write/Edit calls on memory/*.md files
+memory(id, session_id, ts, cwd, tool, path, text)    -- view: Write/Edit/Bash changes to memory/*.md, path NULL for Bash
 ```
 
 Timestamps are ISO 8601 UTC strings.

@@ -1,6 +1,6 @@
 [project]
 name = "elephant"
-version = "0.3.1"
+version = "0.3.2"
 description = "Search and read past Claude Code sessions from a SQLite copy of the transcripts"
 readme = "README.md"
 license = "MIT"
