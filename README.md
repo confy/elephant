@@ -13,7 +13,7 @@ Based on [The bitter lesson for agent memory](https://hatchery.build/blog/the-bi
 Needs Python 3.11+ as `python3`, nothing else.
 
 ```sh
-claude plugin marketplace add OWNER/elephant
+claude plugin marketplace add confy/elephant
 claude plugin install elephant@elephant
 ```
 
