@@ -62,11 +62,11 @@ CREATE VIEW outcomes AS
         AND c.text REGEXP '(^command: |&& |; |\| |\n|=\S+ )git (-C \S+ )?(commit|push|tag)\b';
 DROP VIEW IF EXISTS memory;
 CREATE VIEW memory AS
-    SELECT e.id, e.session_id, e.ts, s.cwd, e.tool,
-        substr(e.text, 12, instr(e.text, char(10)) - 12) AS path, e.text
-    FROM events e JOIN sessions s ON s.id = e.session_id
-    WHERE e.kind = 'tool_use' AND e.tool IN ('Write', 'Edit')
-        AND e.text REGEXP '^file_path: \S*/memory/[^/\n]+\.md\n';
+    SELECT id, session_id, ts, cwd, tool, substr(rest, 1, instr(rest, char(10)) - 1) AS path, text
+    FROM (SELECT e.*, s.cwd, substr(e.text, instr(e.text, 'file_path: ') + 11) AS rest
+        FROM events e JOIN sessions s ON s.id = e.session_id
+        WHERE e.kind = 'tool_use' AND e.tool IN ('Write', 'Edit')
+            AND e.text REGEXP '^(replace_all: \S+\n)?file_path: \S*/memory/[^/\n]+\.md\n');
 COMMIT;
 """
 

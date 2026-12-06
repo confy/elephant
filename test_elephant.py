@@ -285,7 +285,7 @@ def test_memory_writes(env):
         {
             "type": "tool_use",
             "name": "Edit",
-            "input": {"file_path": f"{mem}/MEMORY.md", "old_string": "a", "new_string": "b"},
+            "input": {"replace_all": False, "file_path": f"{mem}/MEMORY.md", "old_string": "a", "new_string": "b"},
         },
         {
             "type": "tool_use",
