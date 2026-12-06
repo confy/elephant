@@ -7,7 +7,7 @@ import re
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 DB = Path(os.environ.get("ELEPHANT_DB", "~/.local/share/elephant/elephant.db")).expanduser()
@@ -99,7 +99,9 @@ def sync(db):
                 pass
         db.execute("INSERT OR REPLACE INTO files VALUES (?, ?)", (str(path), offset + end))
         db.execute("COMMIT")
-    new = db.execute("SELECT DISTINCT cwd FROM sessions WHERE cwd IS NOT NULL AND cwd NOT IN (SELECT cwd FROM repos)").fetchall()
+    new = db.execute(
+        "SELECT DISTINCT cwd FROM sessions WHERE cwd IS NOT NULL AND cwd NOT IN (SELECT cwd FROM repos)"
+    ).fetchall()
     for (cwd,) in new:
         db.execute("INSERT OR IGNORE INTO repos VALUES (?, ?)", (cwd, repo_of(cwd)))
 
@@ -142,14 +144,20 @@ def blocks(message):
             yield "thinking", None, b.get("thinking") or "", None
         elif t == "tool_use":
             args = b.get("input") or {}
-            yield "tool_use", b.get("name"), "\n".join(
-                f"{k}: {v if isinstance(v, str) else json.dumps(v)}" for k, v in args.items()
-            ), b.get("id")
+            yield (
+                "tool_use",
+                b.get("name"),
+                "\n".join(f"{k}: {v if isinstance(v, str) else json.dumps(v)}" for k, v in args.items()),
+                b.get("id"),
+            )
         elif t == "tool_result":
             c = b.get("content")
-            yield "tool_result", None, c if isinstance(c, str) else "\n".join(
-                p.get("text", "") for p in c or [] if isinstance(p, dict)
-            ), b.get("tool_use_id")
+            yield (
+                "tool_result",
+                None,
+                c if isinstance(c, str) else "\n".join(p.get("text", "") for p in c or [] if isinstance(p, dict)),
+                b.get("tool_use_id"),
+            )
 
 
 def day(ts):
@@ -194,7 +202,7 @@ def cmd_digest(db, args):
     ).fetchall()
     on_branch = [r for r in rows if branch and r[4] == branch][:3]
     recent = [r for r in rows if r not in on_branch][:5]
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%S")
+    cutoff = (datetime.now(UTC) - timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%S")
     recalled = db.execute(
         "SELECT r.event_id, e.ts, e.text, count(*) n FROM recalls r"
         " JOIN sessions s ON s.id = r.session_id JOIN events e ON e.id = r.event_id"

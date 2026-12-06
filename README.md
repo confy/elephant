@@ -29,8 +29,13 @@ In `~/.claude/settings.json`:
 
 The DB lives at `~/.local/share/elephant/elephant.db` (override with `ELEPHANT_DB`). Claude Code deletes transcripts after 30 days, but the DB keeps them, including any secret a tool printed.
 
-## Test
+## Commands
+
+`elephant --help`, or [skill/SKILL.md](skill/SKILL.md) for the commands and schema.
+
+## Develop
 
 ```sh
-uv run --no-project --with pytest pytest
+uv run pytest
+uv run ruff check . && uv run ruff format .
 ```

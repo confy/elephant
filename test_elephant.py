@@ -1,7 +1,7 @@
 import io
 import json
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -9,17 +9,28 @@ import elephant
 
 
 def iso(days_ago=0):
-    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return (datetime.now(UTC) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def user(text, ts=None, cwd="/work/a", branch="feat", **kw):
-    return {"type": "user", "timestamp": ts or iso(), "cwd": cwd, "gitBranch": branch,
-            "message": {"role": "user", "content": text}, **kw}
+    return {
+        "type": "user",
+        "timestamp": ts or iso(),
+        "cwd": cwd,
+        "gitBranch": branch,
+        "message": {"role": "user", "content": text},
+        **kw,
+    }
 
 
 def assistant(*content, ts=None, cwd="/work/a", branch="feat"):
-    return {"type": "assistant", "timestamp": ts or iso(), "cwd": cwd, "gitBranch": branch,
-            "message": {"role": "assistant", "content": list(content)}}
+    return {
+        "type": "assistant",
+        "timestamp": ts or iso(),
+        "cwd": cwd,
+        "gitBranch": branch,
+        "message": {"role": "assistant", "content": list(content)},
+    }
 
 
 def bash(cmd):
@@ -32,8 +43,12 @@ def write(path, *records, mode="w"):
         f.writelines(json.dumps(r) + "\n" for r in records)
 
 
-REMOTES = {"/work/a": "git@host:org/a.git", "/work/a/sub": "git@host:org/a.git",
-           "/clone/a": "https://host/org/a", "/work/ab": "git@host:org/ab.git"}
+REMOTES = {
+    "/work/a": "git@host:org/a.git",
+    "/work/a/sub": "git@host:org/a.git",
+    "/clone/a": "https://host/org/a",
+    "/work/ab": "git@host:org/ab.git",
+}
 
 
 def fake_git(cwd, *args):
@@ -55,21 +70,30 @@ def db():
 
 
 def test_ingest(env):
-    write(env / "s1.jsonl",
-          user("how do I fix the parser crash"),
-          assistant({"type": "text", "text": "add a bounds check"}, bash("make test")),
-          user("caveat junk", isMeta=True),
-          {"type": "api-request", "body": "noise"},
-          {"type": "ai-title", "aiTitle": "Parser crash"},
-          {"type": "last-prompt", "lastPrompt": "ship the fix"})
+    write(
+        env / "s1.jsonl",
+        user("how do I fix the parser crash"),
+        assistant({"type": "text", "text": "add a bounds check"}, bash("make test")),
+        user("caveat junk", isMeta=True),
+        {"type": "api-request", "body": "noise"},
+        {"type": "ai-title", "aiTitle": "Parser crash"},
+        {"type": "last-prompt", "lastPrompt": "ship the fix"},
+    )
     write(env / "s1" / "subagents" / "agent-x.jsonl", user("subagent research"))
     write(env / "empty.jsonl", {"type": "ai-title", "aiTitle": "no messages, so no cwd"})
     d = db()
-    assert d.execute("SELECT title, last_prompt, cwd, branch FROM sessions WHERE id='s1'").fetchone() == \
-        ("Parser crash", "ship the fix", "/work/a", "feat")
+    assert d.execute("SELECT title, last_prompt, cwd, branch FROM sessions WHERE id='s1'").fetchone() == (
+        "Parser crash",
+        "ship the fix",
+        "/work/a",
+        "feat",
+    )
     assert d.execute("SELECT parent FROM sessions WHERE id='agent-x'").fetchone() == ("s1",)
-    assert [r[0] for r in d.execute("SELECT kind FROM events WHERE session_id='s1' ORDER BY id")] == \
-        ["text", "text", "tool_use"]
+    assert [r[0] for r in d.execute("SELECT kind FROM events WHERE session_id='s1' ORDER BY id")] == [
+        "text",
+        "text",
+        "tool_use",
+    ]
     assert d.execute("SELECT text FROM events WHERE kind='tool_use'").fetchone() == ("command: make test",)
 
 
@@ -89,7 +113,11 @@ def test_sync_is_incremental(env):
 
 
 def test_search_and_read(env, capsys):
-    write(env / "s1.jsonl", user("parser crashes on empty input"), assistant({"type": "text", "text": "add a bounds check"}))
+    write(
+        env / "s1.jsonl",
+        user("parser crashes on empty input"),
+        assistant({"type": "text", "text": "add a bounds check"}),
+    )
     write(env / "s2.jsonl", user("unrelated docs question"))
     elephant.main(["search", "bounds"])
     out = capsys.readouterr().out
@@ -111,15 +139,24 @@ def test_sql_is_read_only(env):
 
 def test_digest(env, capsys, monkeypatch):
     title = lambda t: {"type": "ai-title", "aiTitle": t}
-    write(env / "s1.jsonl", user("fix parser", ts=iso(2)), assistant({"type": "text", "text": "bounds check fixed it"}, ts=iso(2)),
-          title("Parser fix"), {"type": "last-prompt", "lastPrompt": "ship it after review"})
+    write(
+        env / "s1.jsonl",
+        user("fix parser", ts=iso(2)),
+        assistant({"type": "text", "text": "bounds check fixed it"}, ts=iso(2)),
+        title("Parser fix"),
+        {"type": "last-prompt", "lastPrompt": "ship it after review"},
+    )
     write(env / "old.jsonl", user("ancient thing", ts=iso(30)))
     d = db()
     fix = d.execute("SELECT id FROM events WHERE text LIKE 'bounds%'").fetchone()[0]
     ancient = d.execute("SELECT id FROM events WHERE text LIKE 'ancient%'").fetchone()[0]
-    write(env / "s2.jsonl", user("other work", ts=iso(1), branch="main"),
-          assistant(bash(f"elephant read {fix}"), ts=iso(1), branch="main"),
-          assistant(bash(f"elephant read {ancient}"), ts=iso(20), branch="main"), title("Other work"))
+    write(
+        env / "s2.jsonl",
+        user("other work", ts=iso(1), branch="main"),
+        assistant(bash(f"elephant read {fix}"), ts=iso(1), branch="main"),
+        assistant(bash(f"elephant read {ancient}"), ts=iso(20), branch="main"),
+        title("Other work"),
+    )
     write(env / "clone.jsonl", user("x", cwd="/clone/a", branch="main"), title("Clone work"))
     write(env / "sub.jsonl", user("x", cwd="/work/a/sub", branch="main"), title("Sub work"))
     write(env / "ab.jsonl", user("x", cwd="/work/ab"), title("Wrong repo"))
@@ -142,10 +179,26 @@ def test_digest(env, capsys, monkeypatch):
 def test_outcomes_pair_parallel_calls(env):
     commit = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git commit -m fix"}}
     ls = {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls"}}
-    results = {"type": "user", "timestamp": iso(), "cwd": "/work/a", "message": {"role": "user", "content": [
-        {"type": "tool_result", "tool_use_id": "t2", "content": "README.md"},
-        {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "[main abc1234] fix"}]}]}}
-    noise = [bash("elephant sql \"select * from outcomes where command like '%git push%'\""), bash("grep 'git commit' x")]
+    results = {
+        "type": "user",
+        "timestamp": iso(),
+        "cwd": "/work/a",
+        "message": {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t2", "content": "README.md"},
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "t1",
+                    "content": [{"type": "text", "text": "[main abc1234] fix"}],
+                },
+            ],
+        },
+    }
+    noise = [
+        bash("elephant sql \"select * from outcomes where command like '%git push%'\""),
+        bash("grep 'git commit' x"),
+    ]
     real = [bash("cd ~/x && GIT_EDITOR=true git commit -q -m y"), bash("git -C ~/x push origin main")]
     write(env / "s1.jsonl", user("commit it"), assistant(commit, ls), results, assistant(*noise, *real))
     assert db().execute("SELECT command, result FROM outcomes").fetchall() == [
@@ -158,8 +211,10 @@ def test_outcomes_pair_parallel_calls(env):
 def test_migrates_db_without_ref(env):
     elephant.DB.parent.mkdir(parents=True, exist_ok=True)
     old = sqlite3.connect(elephant.DB)
-    old.execute("CREATE TABLE events(id INTEGER PRIMARY KEY, session_id TEXT, ts TEXT,"
-                " role TEXT, kind TEXT, tool TEXT, text TEXT)")
+    old.execute(
+        "CREATE TABLE events(id INTEGER PRIMARY KEY, session_id TEXT, ts TEXT,"
+        " role TEXT, kind TEXT, tool TEXT, text TEXT)"
+    )
     old.execute("INSERT INTO events(session_id, text) VALUES ('s0', 'kept')")
     old.commit()
     old.close()
