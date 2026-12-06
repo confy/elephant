@@ -1,0 +1,14 @@
+{
+  "name": "elephant",
+  "description": "Searchable memory of every Claude Code session",
+  "owner": {
+    "name": "Adrian McFarlane"
+  },
+  "plugins": [
+    {
+      "name": "elephant",
+      "description": "Search and read past Claude Code sessions from a SQLite copy of the transcripts",
+      "source": "./"
+    }
+  ]
+}

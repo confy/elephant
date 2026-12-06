@@ -10,32 +10,31 @@ Based on [The bitter lesson for agent memory](https://hatchery.build/blog/the-bi
 
 ## Install
 
+Needs Python 3.11+ as `python3`, nothing else.
+
 ```sh
-uv tool install --editable .
-elephant sessions        # first run backfills every transcript
-ln -s "$PWD/skill" ~/.claude/skills/elephant
+claude plugin marketplace add OWNER/elephant
+claude plugin install elephant@elephant
 ```
 
-In `~/.claude/settings.json`:
+The plugin adds the skill, the `elephant` command, and a SessionStart hook that runs `elephant digest`. The first session start backfills every transcript.
+
+To use elephant instead of Claude Code's auto memory, add to `~/.claude/settings.json`:
 
 ```json
-{
-  "env": { "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1" },
-  "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "elephant digest" }] }]
-  }
-}
+{ "env": { "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1" } }
 ```
 
 The DB lives at `~/.local/share/elephant/elephant.db` (override with `ELEPHANT_DB`). Claude Code deletes transcripts after 30 days, but the DB keeps them, including any secret a tool printed.
 
 ## Commands
 
-`elephant --help`, or [skill/SKILL.md](skill/SKILL.md) for the commands and schema.
+Claude runs these through the skill. See [skills/elephant/SKILL.md](skills/elephant/SKILL.md) for the commands and schema.
 
 ## Develop
 
 ```sh
+claude --plugin-dir .   # load this checkout as the plugin
 uv run pytest
 uv run ruff check . && uv run ruff format .
 ```

@@ -1,6 +1,7 @@
 import io
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -97,7 +98,7 @@ def test_ingest(env):
     assert d.execute("SELECT text FROM events WHERE kind='tool_use'").fetchone() == ("command: make test",)
 
 
-def test_sync_is_incremental(env):
+def test_sync_is_incremental(env, capsys):
     path = env / "s1.jsonl"
     write(path, user("one"))
     count = lambda d: d.execute("SELECT count(*) FROM events").fetchone()[0]
@@ -110,6 +111,26 @@ def test_sync_is_incremental(env):
     with open(path, "a") as f:
         f.write(line[10:] + "\n")
     assert count(db()) == 2
+    write(path, user("x"))
+    assert count(db()) == 2
+    assert "shrank" in capsys.readouterr().err
+
+
+def test_concurrent_sync_inserts_once(env, monkeypatch):
+    write(env / "s1.jsonl", user("one"), user("two"))
+    ingest, pool, racer = elephant.ingest, ThreadPoolExecutor(1), []
+
+    def racing_ingest(*args):
+        if not racer:
+            # a second sync starts mid-transaction: it must wait, then see the new offset
+            racer.append(pool.submit(lambda: elephant.sync(elephant.connect())))
+            wait(racer, timeout=0.2)
+        ingest(*args)
+
+    monkeypatch.setattr(elephant, "ingest", racing_ingest)
+    d = db()
+    racer[0].result()
+    assert d.execute("SELECT count(*) FROM events").fetchone() == (2,)
 
 
 def test_search_and_read(env, capsys):
@@ -128,6 +149,19 @@ def test_search_and_read(env, capsys):
     assert f">>> {event_id}" in out and "parser crashes on empty input" in out
     assert "docs" not in out
     elephant.main(["search", "-p", "/work/a", "--", "-weird/path:x"])  # invalid FTS5 syntax falls back to quoting
+
+
+def test_sessions(env, capsys):
+    title = lambda t: {"type": "ai-title", "aiTitle": t}
+    write(env / "s1.jsonl", user("x", ts=iso(2)), title("Old work"))
+    write(env / "s2.jsonl", user("x", ts=iso(1)), title("New work"))
+    write(env / "s1" / "subagents" / "agent-x.jsonl", *[user("subagent research")] * 4)
+    write(env / "stub.jsonl", user("stub"))
+    write(env / "b.jsonl", user("x", cwd="/work/b"), title("Elsewhere"))
+    elephant.main(["sessions", "-p", "/work/a"])
+    out = capsys.readouterr().out
+    assert out.index("New work") < out.index("Old work")
+    assert "subagent" not in out and "stub" not in out and "Elsewhere" not in out
 
 
 def test_sql_is_read_only(env):
