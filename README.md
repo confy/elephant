@@ -46,7 +46,7 @@ elephant sql "SELECT * FROM outcomes"    # read-only SQL
 
 The database is at `~/.local/share/elephant/elephant.db`. Set `ELEPHANT_DB` to move it. Elephant never deletes sessions from it.
 
-Known token formats (private keys, AWS, GitHub, Slack, Atlassian, Vault, JWTs), URL passwords and high-entropy `token=`/`password=` values are redacted on ingest. Anything else a tool printed is stored as is, so treat the database like your shell history.
+Known token formats (private keys, AWS, GitHub, GitLab, Slack, Atlassian, Vault, OpenAI, Google, Stripe, JWTs), URL passwords and high-entropy `token=`/`password=` values are redacted on ingest. Anything else a tool printed is stored as is, so treat the database like your shell history.
 
 ## Develop
 

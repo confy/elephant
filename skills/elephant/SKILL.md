@@ -33,7 +33,7 @@ elephant sql "SELECT ..."
 sessions(id, parent, cwd, branch, title, last_prompt, started, ended)  -- parent set for subagent logs
 events(id, session_id, ts, role, kind, tool, text, ref)  -- kind: text|thinking|tool_use|tool_result
                                                           -- ref pairs a tool_use with its tool_result
-events_fts(text)                                     -- FTS5 over events.text, rowid = events.id
+events_fts(prose, tool)                              -- FTS5 over events.text, tool calls and output in tool, rowid = events.id
 recalls(event_id, session_id, ts)                    -- each `elephant read ID` an agent ran
 repos(cwd, repo)                                     -- repo is org/name, or the repo path if it has no remote
 outcomes(id, session_id, ts, cwd, branch, command, result)  -- view: git commit/push/tag + output

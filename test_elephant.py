@@ -149,7 +149,9 @@ def test_search_and_read(env, capsys):
     out = capsys.readouterr().out
     assert f">>> {event_id}" in out and "parser crashes on empty input" in out
     assert "docs" not in out
-    elephant.main(["search", "-p", "/work/a", "--", "-weird/path:x"])  # invalid FTS5 syntax falls back to quoting
+    write(env / "s3.jsonl", user("see -weird/path:x for details"))
+    elephant.main(["search", "--", "-weird/path:x"])  # invalid FTS5 syntax falls back to quoting
+    assert "details" in capsys.readouterr().out
 
 
 def test_search_groups_by_session(env, capsys):
