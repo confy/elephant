@@ -45,10 +45,12 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, session_id TEXT, ts TE
     role TEXT, kind TEXT, tool TEXT, text TEXT, ref TEXT);
 CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id);
 CREATE INDEX IF NOT EXISTS events_ref ON events(ref);
-CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(text, content='events', content_rowid='id',
+CREATE VIEW IF NOT EXISTS events_src AS SELECT id,
+    iif(kind LIKE 'tool%', NULL, text) AS prose, iif(kind LIKE 'tool%', text, NULL) AS tool FROM events;
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(prose, tool, content='events_src', content_rowid='id',
     tokenize='porter unicode61');
 CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
-    INSERT INTO events_fts(rowid, text) VALUES (new.id, new.text);
+    INSERT INTO events_fts(rowid, prose, tool) SELECT id, prose, tool FROM events_src WHERE id = new.id;
 END;
 CREATE TABLE IF NOT EXISTS recalls(event_id INTEGER, session_id TEXT, ts TEXT);
 CREATE TABLE IF NOT EXISTS repos(cwd TEXT PRIMARY KEY, repo TEXT);
@@ -113,6 +115,7 @@ def connect():
     DB.touch(mode=0o600, exist_ok=True)
     db = sqlite3.connect(DB, timeout=30, isolation_level=None)
     db.create_function("regexp", 2, regexp, deterministic=True)
+    db.create_function("ln", 1, math.log, deterministic=True)
     cols = [r[1] for r in db.execute("PRAGMA table_info(events)")]
     if cols and "ref" not in cols:
         # the DB may hold the only copy of deleted transcripts, so migrate in place instead of rebuilding
@@ -308,28 +311,42 @@ def cmd_sessions(db, args):
         print(f"{sid}  {day(started)}  {home(cwd)}  {oneline(title, 80)}  ({n} events)")
 
 
+def quote(terms, sep):
+    return sep.join('"' + t.rstrip("*").replace('"', '""') + '"' + "*" * t.endswith("*") for t in terms)
+
+
 def cmd_search(db, args):
+    # tool calls and output are long and noisy next to prose; a session with many hits gets a small lift
     sql = (
-        "WITH top AS (SELECT * FROM (SELECT e.id, e.ts, s.cwd, s.title, e.kind, rank,"
+        "WITH top AS (SELECT *, rank * (1 + 0.2 * ln(hits)) score FROM ("
+        "SELECT e.id, e.session_id, e.ts, s.cwd, s.title, e.kind, rank,"
         " row_number() OVER (PARTITION BY e.session_id ORDER BY rank) nth,"
         " count(*) OVER (PARTITION BY e.session_id) hits"
         " FROM events_fts JOIN events e ON e.id = events_fts.rowid JOIN sessions s ON s.id = e.session_id"
         " LEFT JOIN repos p ON p.cwd = s.cwd"
-        " WHERE events_fts MATCH ?1 AND (coalesce(s.cwd, '') LIKE ?2 OR coalesce(p.repo, '') LIKE ?2)"
+        " WHERE events_fts MATCH ?1 AND events_fts.rank MATCH 'bm25(1.0, 0.5)'"
+        " AND (coalesce(s.cwd, '') LIKE ?2 OR coalesce(p.repo, '') LIKE ?2)"
         " AND e.kind LIKE ?3 AND e.role LIKE ?4 AND coalesce(s.parent, s.id) IS NOT ?7)"
-        " WHERE nth = 1 OR ?5 ORDER BY rank LIMIT ?6)"
-        " SELECT top.id, ts, cwd, title, kind, snippet(events_fts, 0, '[', ']', '...', 40), hits"
-        " FROM top JOIN events_fts ON events_fts.rowid = top.id WHERE events_fts MATCH ?1 ORDER BY top.rank"
+        " WHERE nth = 1 OR ?5 ORDER BY score LIMIT ?6)"
+        " SELECT top.id, session_id, ts, cwd, title, kind, snippet(events_fts, -1, '[', ']', '...', 40), hits"
+        " FROM top JOIN events_fts ON events_fts.rowid = top.id WHERE events_fts MATCH ?1 ORDER BY top.score"
     )
-    current = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    params = [args.query, f"%{args.p}%", args.k or "%", args.r or "%", args.all, args.n, current]
+    params = [f"%{args.p}%", args.k or "%", args.r or "%", args.all, args.n, os.environ.get("CLAUDE_CODE_SESSION_ID")]
+    terms = args.query.split()
     try:
-        rows = db.execute(sql, params).fetchall()
+        rows = db.execute(sql, [args.query, *params]).fetchall()
     except sqlite3.OperationalError:
         # paths, branch names and flags aren't valid FTS5 barewords: retry with every term quoted
-        params[0] = " ".join('"' + t.replace('"', '""') + '"' for t in args.query.split())
-        rows = db.execute(sql, params).fetchall()
-    for event_id, ts, cwd, title, kind, snip, hits in rows:
+        rows = db.execute(sql, [quote(terms, " "), *params]).fetchall()
+    partial = []
+    # FTS5 requires every term, so one missing word hides a good session: fill up with any-term matches
+    if len(rows) < args.n and len(terms) > 1 and not re.search(r'["()]|\b(AND|OR|NOT|NEAR)\b', args.query):
+        key = 0 if args.all else 1
+        seen = {r[key] for r in rows}
+        partial = [r for r in db.execute(sql, [quote(terms, " OR "), *params]) if r[key] not in seen]
+    for i, (event_id, _, ts, cwd, title, kind, snip, hits) in enumerate(rows + partial[: args.n - len(rows)]):
+        if i == len(rows):
+            print("-- some terms only --")
         more = f"  (+{hits - 1} more)" if hits > 1 and not args.all else ""
         print(f"{event_id}  {day(ts)}  {home(cwd)}  {title or '(untitled)'}  [{kind}]{more}\n    {oneline(snip, 600)}")
 
@@ -389,7 +406,7 @@ def main(argv=None):
     s.add_argument("-k", choices=["text", "thinking", "tool_use", "tool_result"])
     s.add_argument("-r", choices=["user", "assistant"], help="tool results count as user")
     s.add_argument("--all", action="store_true", help="every hit, not one per session")
-    s.add_argument("-n", type=int, default=20)
+    s.add_argument("-n", type=int, default=10)
     s = sub.add_parser("read", help="events around an event id, same session")
     s.add_argument("id", type=int)
     s.add_argument("-b", type=int, default=5, help="events before")

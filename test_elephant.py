@@ -171,6 +171,28 @@ def test_search_groups_by_session(env, capsys):
     assert "/clone/a" in capsys.readouterr().out
 
 
+def test_search_ranks_prose_over_tools(env, capsys):
+    write(env / "s1.jsonl", user([{"type": "tool_result", "tool_use_id": "t", "content": "flaky timeout"}]))
+    write(env / "s2.jsonl", user("flaky timeout"))
+    elephant.main(["search", "flaky"])
+    out = capsys.readouterr().out.splitlines()
+    assert "[text]" in out[0] and "[tool_result]" in out[2]
+
+
+def test_search_falls_back_to_any_term(env, capsys):
+    write(env / "s1.jsonl", user("parser crashes on empty input"))
+    write(env / "s2.jsonl", user("parser is fine"))
+    write(env / "s3.jsonl", user("unrelated"))
+    elephant.main(["search", "parser crashes segfault"])
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "-- some terms only --" and "crashes" in out[2] and "fine" in out[4] and len(out) == 5
+    elephant.main(["search", "parser crashes"])
+    out = capsys.readouterr().out.splitlines()
+    assert "crashes" in out[1] and out[2] == "-- some terms only --" and "fine" in out[4]
+    elephant.main(["search", '"parser segfault"'])
+    assert capsys.readouterr().out == ""
+
+
 def test_search_skips_current_session(env, capsys, monkeypatch):
     write(env / "s1.jsonl", user("bounds in the current session"))
     write(env / "s1" / "subagents" / "agent-x.jsonl", user("bounds in its subagent"))

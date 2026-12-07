@@ -10,15 +10,15 @@ Every Claude Code session on this machine is in one SQLite DB: user and assistan
 ## Commands
 
 ```
-elephant search QUERY [-p CWD_OR_REPO] [-k text|thinking|tool_use|tool_result] [-r user|assistant] [--all] [-n 20]
+elephant search QUERY [-p CWD_OR_REPO] [-k text|thinking|tool_use|tool_result] [-r user|assistant] [--all] [-n 10]
 elephant read ID [-b 5] [-a 15] [--full]
 elephant sessions [-p CWD_OR_REPO] [-n 20]
 elephant sql "SELECT ..."
 ```
 
 - Start with `search`, then `read` the ids that look right. `read` shows the events around an id in the same session.
-- `search` uses FTS5: `"exact phrase"`, `a OR b`, `NEAR(a b, 10)`, `prefix*`. A query with paths or dashes falls back to quoting every term.
-- `search` shows the best hit per session and how many more it has. `--all` lists every hit.
+- `search` uses FTS5: `"exact phrase"`, `a OR b`, `NEAR(a b, 10)`, `prefix*`. A query with paths or dashes falls back to quoting every term. When plain terms match too few sessions, results that match only some terms follow under `-- some terms only --`.
+- `search` shows the best hit per session and how many more it has. `--all` lists every hit. Prose ranks above tool calls and output, and sessions with more hits rank higher.
 - `-p` (search and sessions) matches the cwd or the repo (org/name), so `-p lumotive-lidar-sdk` finds every checkout of it.
 - `-k text` keeps to prose (what was said and decided). `-k tool_result` finds what commands printed.
 - `-r assistant` drops the user's prompts and pastes. Tool output counts as `user`, so `-k text -r user` is only what the user typed.
