@@ -8,6 +8,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import zlib
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -133,7 +134,10 @@ def connect():
     db = sqlite3.connect(DB, timeout=30, isolation_level=None)
     db.create_function("regexp", 2, regexp, deterministic=True)
     db.create_function("ln", 1, math.log, deterministic=True)
-    db.executescript(SCHEMA)
+    # DDL takes a write lock and costs ~20ms, so only rerun it when SCHEMA changes
+    version = zlib.crc32(SCHEMA.encode()) >> 1
+    if db.execute("PRAGMA user_version").fetchone()[0] != version:
+        db.executescript(SCHEMA + f"PRAGMA user_version = {version};")
     return db
 
 
@@ -143,8 +147,11 @@ def transcripts():
 
 
 def sync(db):
+    known = dict(db.execute("SELECT path, offset FROM files"))
     for path in transcripts():
         size = path.stat().st_size
+        if size == known.get(str(path)):
+            continue
         # IMMEDIATE so two concurrent syncs can't both read the same offset and insert twice
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT offset FROM files WHERE path=?", (str(path),)).fetchone()
@@ -303,8 +310,8 @@ def cmd_sessions(db, args):
     for sid, started, cwd, title, n in db.execute(
         f"SELECT s.id, s.started, s.cwd, {TITLE}, (SELECT count(*) FROM events WHERE session_id = s.id)"
         f" FROM sessions s LEFT JOIN repos p ON p.cwd = s.cwd WHERE {REAL}"
-        " AND (s.cwd LIKE ?1 OR coalesce(p.repo, '') LIKE ?1) AND s.id IS NOT ?3 ORDER BY s.started DESC LIMIT ?2",
-        (f"%{args.p}%", args.n, os.environ.get("CLAUDE_CODE_SESSION_ID")),
+        " AND (s.cwd LIKE :p OR coalesce(p.repo, '') LIKE :p) AND s.id IS NOT :sid ORDER BY s.started DESC LIMIT :n",
+        {"p": f"%{args.p}%", "n": args.n, "sid": os.environ.get("CLAUDE_CODE_SESSION_ID")},
     ):
         print(f"{sid}  {day(started)}  {home(cwd)}  {oneline(title, 80)}  ({n} events)")
 
@@ -322,26 +329,33 @@ def cmd_search(db, args):
         " count(*) OVER (PARTITION BY e.session_id) hits"
         " FROM events_fts JOIN events e ON e.id = events_fts.rowid JOIN sessions s ON s.id = e.session_id"
         " LEFT JOIN repos p ON p.cwd = s.cwd"
-        " WHERE events_fts MATCH ?1 AND events_fts.rank MATCH 'bm25(1.0, 0.5)'"
-        " AND (coalesce(s.cwd, '') LIKE ?2 OR coalesce(p.repo, '') LIKE ?2)"
-        " AND e.kind LIKE ?3 AND e.role LIKE ?4 AND coalesce(s.parent, s.id) IS NOT ?7)"
-        " WHERE nth = 1 OR ?5 ORDER BY score LIMIT ?6)"
+        " WHERE events_fts MATCH :q AND events_fts.rank MATCH 'bm25(1.0, 0.5)'"
+        " AND (coalesce(s.cwd, '') LIKE :p OR coalesce(p.repo, '') LIKE :p)"
+        " AND e.kind LIKE :k AND e.role LIKE :r AND coalesce(s.parent, s.id) IS NOT :sid)"
+        " WHERE nth = 1 OR :all ORDER BY score LIMIT :n)"
         " SELECT top.id, session_id, ts, cwd, title, kind, snippet(events_fts, -1, '[', ']', '...', 40), hits"
-        " FROM top JOIN events_fts ON events_fts.rowid = top.id WHERE events_fts MATCH ?1 ORDER BY top.score"
+        " FROM top JOIN events_fts ON events_fts.rowid = top.id WHERE events_fts MATCH :q ORDER BY top.score"
     )
-    params = [f"%{args.p}%", args.k or "%", args.r or "%", args.all, args.n, os.environ.get("CLAUDE_CODE_SESSION_ID")]
+    params = {
+        "p": f"%{args.p}%",
+        "k": args.k or "%",
+        "r": args.r or "%",
+        "all": args.all,
+        "n": args.n,
+        "sid": os.environ.get("CLAUDE_CODE_SESSION_ID"),
+    }
     terms = args.query.split()
     try:
-        rows = db.execute(sql, [args.query, *params]).fetchall()
+        rows = db.execute(sql, {**params, "q": args.query}).fetchall()
     except sqlite3.OperationalError:
         # paths, branch names and flags aren't valid FTS5 barewords: retry with every term quoted
-        rows = db.execute(sql, [quote(terms, " "), *params]).fetchall()
+        rows = db.execute(sql, {**params, "q": quote(terms, " ")}).fetchall()
     partial = []
     # FTS5 requires every term, so one missing word hides a good session: fill up with any-term matches
     if len(rows) < args.n and len(terms) > 1 and not re.search(r'["()]|\b(AND|OR|NOT|NEAR)\b', args.query):
         key = 0 if args.all else 1
         seen = {r[key] for r in rows}
-        partial = [r for r in db.execute(sql, [quote(terms, " OR "), *params]) if r[key] not in seen]
+        partial = [r for r in db.execute(sql, {**params, "q": quote(terms, " OR ")}) if r[key] not in seen]
     for i, (event_id, _, ts, cwd, title, kind, snip, hits) in enumerate(rows + partial[: args.n - len(rows)]):
         if i == len(rows):
             print("-- some terms only --")

@@ -406,3 +406,10 @@ def test_ingest_redacts(env):
     d = db()
     assert d.execute("SELECT text FROM events").fetchall() == [("use [REDACTED]",)]
     assert d.execute("SELECT last_prompt FROM sessions").fetchone() == ("again [REDACTED]",)
+
+
+def test_schema_reapplied_only_when_changed(env, monkeypatch):
+    elephant.connect().execute("DROP VIEW memory")
+    assert not elephant.connect().execute("SELECT 1 FROM sqlite_master WHERE name='memory'").fetchone()
+    monkeypatch.setattr(elephant, "SCHEMA", elephant.SCHEMA + "\n")
+    assert elephant.connect().execute("SELECT 1 FROM sqlite_master WHERE name='memory'").fetchone()
