@@ -1,6 +1,5 @@
 import io
 import json
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
 
@@ -337,19 +336,33 @@ def test_memory_writes(env):
     assert "rm old.md" in rows[4][2]
 
 
-def test_migrates_db_without_ref(env):
-    elephant.DB.parent.mkdir(parents=True, exist_ok=True)
-    old = sqlite3.connect(elephant.DB)
-    old.execute(
-        "CREATE TABLE events(id INTEGER PRIMARY KEY, session_id TEXT, ts TEXT,"
-        " role TEXT, kind TEXT, tool TEXT, text TEXT)"
+def test_tickets(env):
+    write(
+        env / "s1.jsonl",
+        user("pick up SDK-108, it's UTF-8 on JP-6.2", branch="GS-12-logging", ts="2026-01-01T00:00:00.000Z"),
+        assistant(
+            {"type": "thinking", "thinking": "maybe GS-99"},
+            bash("git push origin GS-7-x && cat TCB-SDK-1.0.0.sh | awk '{print $(NF-1)}'"),
+            {"type": "tool_result", "tool_use_id": "t", "content": "Merged in GS-55"},
+            {"type": "text", "text": "SDK-108 again, gs-3 and XGS-12a"},
+        ),
     )
-    old.execute("INSERT INTO events(session_id, text) VALUES ('s0', 'kept')")
-    old.commit()
-    old.close()
-    d = elephant.connect()
-    assert "ref" in [r[1] for r in d.execute("PRAGMA table_info(events)")]
-    assert d.execute("SELECT text FROM events").fetchall() == [("kept",)]
+    d = db()
+    assert d.execute("SELECT key, branch FROM ticket_mentions ORDER BY key").fetchall() == [
+        ("GS-12", 1),
+        ("GS-7", 0),
+        ("SDK-108", 0),
+        ("UTF-8", 0),
+    ]
+    # GS is a project because a branch used it; SDK and UTF aren't, yet
+    assert d.execute("SELECT key, ts FROM tickets ORDER BY key").fetchall() == [
+        ("GS-12", "2026-01-01T00:00:00.000Z"),
+        ("GS-7", d.execute("SELECT ended FROM sessions").fetchone()[0]),
+    ]
+    for i in (2, 3, 4):
+        write(env / f"s{i}.jsonl", user(f"SDK-{i} and UTF-8", branch="main"))
+    assert "SDK-108" in [r[0] for r in db().execute("SELECT key FROM tickets")]
+    assert "UTF-8" not in [r[0] for r in db().execute("SELECT key FROM tickets")]
 
 
 # built at runtime so the fixtures don't trip secret scanners
@@ -393,17 +406,3 @@ def test_ingest_redacts(env):
     d = db()
     assert d.execute("SELECT text FROM events").fetchall() == [("use [REDACTED]",)]
     assert d.execute("SELECT last_prompt FROM sessions").fetchone() == ("again [REDACTED]",)
-
-
-def test_scrubs_existing_db(env):
-    write(env / "s1.jsonl", user("plain"))
-    db().close()
-    raw = sqlite3.connect(elephant.DB)
-    raw.execute("INSERT INTO events(session_id, text) VALUES ('s1', ?)", (f"leaked {GH}",))
-    raw.execute("PRAGMA user_version=0")
-    raw.commit()
-    raw.close()
-    d = elephant.connect()
-    assert d.execute("SELECT text FROM events ORDER BY id").fetchall() == [("plain",), ("leaked [REDACTED]",)]
-    assert d.execute("SELECT count(*) FROM events_fts WHERE events_fts MATCH ?", (f'"{GH}"',)).fetchone() == (0,)
-    assert GH.encode() not in elephant.DB.read_bytes()

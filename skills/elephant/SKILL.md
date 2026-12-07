@@ -25,6 +25,7 @@ elephant sql "SELECT ..."
 - `sql` is read-only and capped at 200 rows. Use it for timelines, counts and joins.
 - Done or only discussed? Check `outcomes`: every git commit, push and tag with its output (SHA, branch, rejection). Confirm against `git log` in the repo.
 - Why does a memory note say what it says? Its frontmatter `originSessionId` is the session that wrote it. `memory` lists every Write and Edit to a `memory/*.md` file, and every Bash command that changes one (sed -i, mv, rm, redirects, inline Python). `read` the id for the conversation behind it. Bash rows have no `path`, so find a note's full history with `text LIKE '%<name>%'`.
+- `tickets` lists the Jira-style keys (GS-1379, SDK-108) each session mentions in its branch, prose or tool calls, with the first mention's time. Join on `session_id` to find every session about a ticket. A prefix counts as a project once a git branch used it, or it appears as 3+ keys across 3+ sessions; `ticket_mentions` keeps every raw match.
 - `repos` maps each cwd to its repo (org/name from origin), so worktrees, clones and submodule checkouts of one repo join together.
 
 ## Schema
@@ -36,6 +37,8 @@ events(id, session_id, ts, role, kind, tool, text, ref)  -- kind: text|thinking|
 events_fts(prose, tool)                              -- FTS5 over events.text, tool calls and output in tool, rowid = events.id
 recalls(event_id, session_id, ts)                    -- each `elephant read ID` an agent ran
 repos(cwd, repo)                                     -- repo is org/name, or the repo path if it has no remote
+tickets(session_id, key, ts)                         -- view: ticket keys of known projects, ts = first mention
+ticket_mentions(session_id, key, ts, branch)         -- every key-shaped match, branch = 1 if a git branch named it
 outcomes(id, session_id, ts, cwd, branch, command, result)  -- view: git commit/push/tag + output
 memory(id, session_id, ts, cwd, tool, path, text)    -- view: Write/Edit/Bash changes to memory/*.md, path NULL for Bash
 ```

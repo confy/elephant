@@ -16,8 +16,6 @@ DB = Path(os.environ.get("ELEPHANT_DB", "~/.local/share/elephant/elephant.db")).
 PROJECTS = Path(os.environ.get("ELEPHANT_PROJECTS", "~/.claude/projects")).expanduser()
 RECALL = re.compile(r"\belephant read (\d+)")
 TRUNCATE = 2000
-# bump when the patterns change so connect() re-scrubs stored text
-REDACT_VERSION = 1
 TOKEN = re.compile(
     r"-----BEGIN[A-Z ]*PRIVATE KEY-----.*?(?:-----END[A-Z ]*PRIVATE KEY-----|\Z)"
     r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
@@ -35,6 +33,8 @@ KEYED = re.compile(
     r"(?i)(\b(?:bearer\s+|[\w.-]*(?:password|passwd|secret|token|api_?key|access_?key|credential)s?\b[\"']?\s*[=:]\s*[\"']?))"
     r"([\w+/=.~-]{16,})"
 )
+# not after a dash or $( or before .digit, so TCB-SDK-1.0.0, awk's $(NF-1) and JP-6.2 aren't keys
+TICKET = re.compile(r"(?<![\w-])(?<!\$\()[A-Z]{2,10}-[1-9][0-9]{0,5}\b(?!\.\d)")
 URL_CREDS = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s:@$<*{][^/\s@]{2,})(@)")
 
 SCHEMA = r"""
@@ -54,6 +54,8 @@ CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
 END;
 CREATE TABLE IF NOT EXISTS recalls(event_id INTEGER, session_id TEXT, ts TEXT);
 CREATE TABLE IF NOT EXISTS repos(cwd TEXT PRIMARY KEY, repo TEXT);
+CREATE TABLE IF NOT EXISTS ticket_mentions(session_id TEXT, key TEXT, ts TEXT, branch INTEGER,
+    PRIMARY KEY(session_id, key));
 BEGIN IMMEDIATE;
 DROP VIEW IF EXISTS outcomes;
 CREATE VIEW outcomes AS
@@ -76,6 +78,12 @@ CREATE VIEW memory AS
         AND e.text REGEXP 'memory/[\w.-]+\.md\b|\.claude/projects/[^/\s]+/memory\b|/\s*[''"]memory[''"]'
         AND e.text REGEXP '\bsed\s+(-\S+\s+)*-i|\bperl\s+-\S*i|(^|[\s;&|(])(mv|rm|cp|tee|git mv|git rm)\s|[^0-9&>]>>?\s*\S*\.md\b|write_text|unlink|open\([^)]*[''"][wa]'
     ORDER BY ts, id;
+DROP VIEW IF EXISTS tickets;
+CREATE VIEW tickets AS
+    WITH m AS (SELECT *, substr(key, 1, instr(key, '-') - 1) AS project FROM ticket_mentions)
+    SELECT session_id, key, ts FROM m WHERE project IN (
+        SELECT project FROM m GROUP BY project
+        HAVING max(branch) OR (count(DISTINCT key) >= 3 AND count(DISTINCT session_id) >= 3));
 COMMIT;
 """
 
@@ -106,6 +114,15 @@ def redact(text):
     return URL_CREDS.sub(r"\1[REDACTED]\3", text)
 
 
+def add_tickets(db, rows, branch=0):
+    """rows of (session_id, ts, text); keeps the first mention, and whether a git branch ever named the key."""
+    db.executemany(
+        "INSERT INTO ticket_mentions VALUES (?, ?, ?, ?)"
+        " ON CONFLICT DO UPDATE SET branch = max(branch, excluded.branch)",
+        [(sid, k, ts, branch) for sid, ts, text in rows for k in set(TICKET.findall(text or ""))],
+    )
+
+
 def regexp(pattern, value):
     return value is not None and re.search(pattern, value) is not None
 
@@ -116,30 +133,8 @@ def connect():
     db = sqlite3.connect(DB, timeout=30, isolation_level=None)
     db.create_function("regexp", 2, regexp, deterministic=True)
     db.create_function("ln", 1, math.log, deterministic=True)
-    cols = [r[1] for r in db.execute("PRAGMA table_info(events)")]
-    if cols and "ref" not in cols:
-        # the DB may hold the only copy of deleted transcripts, so migrate in place instead of rebuilding
-        db.execute("ALTER TABLE events ADD COLUMN ref TEXT")
     db.executescript(SCHEMA)
-    scrub(db)
     return db
-
-
-def scrub(db):
-    """Redact text stored before the current patterns, then drop the old values from the FTS index and free pages."""
-    db.execute("BEGIN IMMEDIATE")
-    if db.execute("PRAGMA user_version").fetchone()[0] >= REDACT_VERSION:
-        db.execute("COMMIT")
-        return
-    for table, col in (("events", "text"), ("sessions", "title"), ("sessions", "last_prompt")):
-        rows = db.execute(f"SELECT rowid, {col} FROM {table} WHERE {col} IS NOT NULL").fetchall()
-        db.executemany(
-            f"UPDATE {table} SET {col}=? WHERE rowid=?", [(new, r) for r, old in rows if (new := redact(old)) != old]
-        )
-    db.execute("INSERT INTO events_fts(events_fts) VALUES('rebuild')")
-    db.execute(f"PRAGMA user_version={REDACT_VERSION}")
-    db.execute("COMMIT")
-    db.execute("VACUUM")
 
 
 def transcripts():
@@ -192,6 +187,7 @@ def ingest(db, sid, rec):
             " started=coalesce(started, ?), ended=coalesce(?, ended) WHERE id=?",
             (rec.get("cwd"), rec.get("gitBranch") or None, ts, ts, sid),
         )
+        add_tickets(db, [(sid, ts, rec.get("gitBranch"))], branch=1)
         for block, tool, text, ref in blocks(rec.get("message") or {}):
             if not text.strip():
                 continue
@@ -199,6 +195,8 @@ def ingest(db, sid, rec):
                 "INSERT INTO events(session_id, ts, role, kind, tool, text, ref) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (sid, ts, kind, block, tool, redact(text), ref),
             )
+            if block in ("text", "tool_use"):
+                add_tickets(db, [(sid, ts, text)])
             if block == "tool_use":
                 for event_id in RECALL.findall(text):
                     db.execute("INSERT INTO recalls VALUES (?, ?, ?)", (int(event_id), sid, ts))
