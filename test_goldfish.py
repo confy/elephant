@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-import elephant
+import goldfish
 
 
 def iso(days_ago=0):
@@ -57,17 +57,26 @@ def fake_git(cwd, *args):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    monkeypatch.setattr(elephant, "DB", tmp_path / "e.db")
-    monkeypatch.setattr(elephant, "PROJECTS", tmp_path / "projects")
-    monkeypatch.setattr(elephant, "git", fake_git)
+    monkeypatch.setattr(goldfish, "DB", tmp_path / "e.db")
+    monkeypatch.setattr(goldfish, "OLD_DB", tmp_path / "old" / "elephant.db")
+    monkeypatch.setattr(goldfish, "PROJECTS", tmp_path / "projects")
+    monkeypatch.setattr(goldfish, "git", fake_git)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     return tmp_path / "projects" / "-work-a"
 
 
 def db():
-    d = elephant.connect()
-    elephant.sync(d)
+    d = goldfish.connect()
+    goldfish.sync(d)
     return d
+
+
+def test_moves_old_db(env, tmp_path):
+    goldfish.OLD_DB.parent.mkdir()
+    goldfish.OLD_DB.write_text("")
+    (tmp_path / "old" / "elephant.db-wal").write_text("")
+    goldfish.connect()
+    assert not goldfish.OLD_DB.exists() and (tmp_path / "e.db-wal").exists()
 
 
 def test_ingest(env):
@@ -118,16 +127,16 @@ def test_sync_is_incremental(env, capsys):
 
 def test_concurrent_sync_inserts_once(env, monkeypatch):
     write(env / "s1.jsonl", user("one"), user("two"))
-    ingest, pool, racer = elephant.ingest, ThreadPoolExecutor(1), []
+    ingest, pool, racer = goldfish.ingest, ThreadPoolExecutor(1), []
 
     def racing_ingest(*args):
         if not racer:
             # a second sync starts mid-transaction: it must wait, then see the new offset
-            racer.append(pool.submit(lambda: elephant.sync(elephant.connect())))
+            racer.append(pool.submit(lambda: goldfish.sync(goldfish.connect())))
             wait(racer, timeout=0.2)
         ingest(*args)
 
-    monkeypatch.setattr(elephant, "ingest", racing_ingest)
+    monkeypatch.setattr(goldfish, "ingest", racing_ingest)
     d = db()
     racer[0].result()
     assert d.execute("SELECT count(*) FROM events").fetchone() == (2,)
@@ -140,16 +149,16 @@ def test_search_and_read(env, capsys):
         assistant({"type": "text", "text": "add a bounds check"}),
     )
     write(env / "s2.jsonl", user("unrelated docs question"))
-    elephant.main(["search", "bounds"])
+    goldfish.main(["search", "bounds"])
     out = capsys.readouterr().out
     event_id = int(out.split()[0])
     assert "[bounds]" in out
-    elephant.main(["read", str(event_id)])
+    goldfish.main(["read", str(event_id)])
     out = capsys.readouterr().out
     assert f">>> {event_id}" in out and "parser crashes on empty input" in out
     assert "docs" not in out
     write(env / "s3.jsonl", user("see -weird/path:x for details"))
-    elephant.main(["search", "--", "-weird/path:x"])  # invalid FTS5 syntax falls back to quoting
+    goldfish.main(["search", "--", "-weird/path:x"])  # invalid FTS5 syntax falls back to quoting
     assert "details" in capsys.readouterr().out
 
 
@@ -160,22 +169,22 @@ def test_search_groups_by_session(env, capsys):
         assistant({"type": "text", "text": "bounds check one"}, {"type": "text", "text": "bounds check two"}),
     )
     write(env / "s2.jsonl", user("bounds in a clone", cwd="/clone/a"))
-    elephant.main(["search", "bounds"])
+    goldfish.main(["search", "bounds"])
     out = capsys.readouterr().out.splitlines()[::2]
     assert len(out) == 2 and any("(+2 more)" in line for line in out)
-    elephant.main(["search", "bounds", "--all"])
+    goldfish.main(["search", "bounds", "--all"])
     assert len(capsys.readouterr().out.splitlines()) == 8
-    elephant.main(["search", "bounds", "-r", "assistant", "--all"])
+    goldfish.main(["search", "bounds", "-r", "assistant", "--all"])
     out = capsys.readouterr().out
     assert "pasted" not in out and "clone" not in out and "check one" in out
-    elephant.main(["search", "bounds", "-p", "org/a"])  # repo match reaches a checkout whose path doesn't contain it
+    goldfish.main(["search", "bounds", "-p", "org/a"])  # repo match reaches a checkout whose path doesn't contain it
     assert "/clone/a" in capsys.readouterr().out
 
 
 def test_search_ranks_prose_over_tools(env, capsys):
     write(env / "s1.jsonl", user([{"type": "tool_result", "tool_use_id": "t", "content": "flaky timeout"}]))
     write(env / "s2.jsonl", user("flaky timeout"))
-    elephant.main(["search", "flaky"])
+    goldfish.main(["search", "flaky"])
     out = capsys.readouterr().out.splitlines()
     assert "[text]" in out[0] and "[tool_result]" in out[2]
 
@@ -184,13 +193,13 @@ def test_search_falls_back_to_any_term(env, capsys):
     write(env / "s1.jsonl", user("parser crashes on empty input"))
     write(env / "s2.jsonl", user("parser is fine"))
     write(env / "s3.jsonl", user("unrelated"))
-    elephant.main(["search", "parser crashes segfault"])
+    goldfish.main(["search", "parser crashes segfault"])
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "-- some terms only --" and "crashes" in out[2] and "fine" in out[4] and len(out) == 5
-    elephant.main(["search", "parser crashes"])
+    goldfish.main(["search", "parser crashes"])
     out = capsys.readouterr().out.splitlines()
     assert "crashes" in out[1] and out[2] == "-- some terms only --" and "fine" in out[4]
-    elephant.main(["search", '"parser segfault"'])
+    goldfish.main(["search", '"parser segfault"'])
     assert capsys.readouterr().out == ""
 
 
@@ -199,10 +208,10 @@ def test_search_skips_current_session(env, capsys, monkeypatch):
     write(env / "s1" / "subagents" / "agent-x.jsonl", user("bounds in its subagent"))
     write(env / "s2.jsonl", user("bounds earlier"), *[user("more")] * 3)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
-    elephant.main(["search", "bounds"])
+    goldfish.main(["search", "bounds"])
     out = capsys.readouterr().out
     assert "earlier" in out and "current" not in out and "subagent" not in out
-    elephant.main(["sessions"])
+    goldfish.main(["sessions"])
     assert "s2" in (out := capsys.readouterr().out) and "s1" not in out
 
 
@@ -213,20 +222,20 @@ def test_sessions(env, capsys):
     write(env / "s1" / "subagents" / "agent-x.jsonl", *[user("subagent research")] * 4)
     write(env / "stub.jsonl", user("stub"))
     write(env / "b.jsonl", user("x", cwd="/work/b"), title("Elsewhere"))
-    elephant.main(["sessions", "-p", "/work/a"])
+    goldfish.main(["sessions", "-p", "/work/a"])
     out = capsys.readouterr().out
     assert out.index("New work") < out.index("Old work")
     assert "subagent" not in out and "stub" not in out and "Elsewhere" not in out
     write(env / "c.jsonl", user("x", cwd="/clone/a"), title("Clone work"))
-    elephant.main(["sessions", "-p", "org/a"])
+    goldfish.main(["sessions", "-p", "org/a"])
     out = capsys.readouterr().out
     assert "Clone work" in out and "Elsewhere" not in out
 
 
 def test_sql_is_read_only(env):
     write(env / "s1.jsonl", user("hello"))
-    assert elephant.main(["sql", "INSERT INTO files VALUES ('x', 1)"]) == 1
-    assert elephant.main(["sql", "DROP TABLE events"]) == 1
+    assert goldfish.main(["sql", "INSERT INTO files VALUES ('x', 1)"]) == 1
+    assert goldfish.main(["sql", "DROP TABLE events"]) == 1
     assert db().execute("SELECT count(*) FROM events").fetchone() == (1,)
 
 
@@ -246,8 +255,8 @@ def test_digest(env, capsys, monkeypatch):
     write(
         env / "s2.jsonl",
         user("other work", ts=iso(1), branch="main"),
-        assistant(bash(f"elephant read {fix}"), ts=iso(1), branch="main"),
-        assistant(bash(f"elephant read {ancient}"), ts=iso(20), branch="main"),
+        assistant(bash(f"goldfish read {fix}"), ts=iso(1), branch="main"),
+        assistant(bash(f"goldfish read {ancient}"), ts=iso(20), branch="main"),
         title("Other work"),
     )
     write(env / "clone.jsonl", user("x", cwd="/clone/a", branch="main"), title("Clone work"))
@@ -257,7 +266,7 @@ def test_digest(env, capsys, monkeypatch):
     write(env / "long.jsonl", user("<command-name>/clear</command-name>"), *[user("long untitled prompt")] * 4)
     write(env / "s3.jsonl", user("current session"))
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"cwd": "/work/a", "session_id": "s3"})))
-    elephant.main(["digest"])
+    goldfish.main(["digest"])
     out = capsys.readouterr().out
     assert out.index("On feat:") < out.index("Parser fix") < out.index("Recent in a:") < out.index("Other work")
     assert 'left off: "ship it after review"' in out
@@ -289,7 +298,7 @@ def test_outcomes_pair_parallel_calls(env):
         },
     }
     noise = [
-        bash("elephant sql \"select * from outcomes where command like '%git push%'\""),
+        bash("goldfish sql \"select * from outcomes where command like '%git push%'\""),
         bash("grep 'git commit' x"),
     ]
     real = [bash("cd ~/x && GIT_EDITOR=true git commit -q -m y"), bash("git -C ~/x push origin main")]
@@ -383,7 +392,7 @@ AWS_ID, AWS_SECRET = "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAM
     ],
 )
 def test_redact(text, want):
-    assert elephant.redact(text) == want
+    assert goldfish.redact(text) == want
 
 
 @pytest.mark.parametrize(
@@ -398,7 +407,7 @@ def test_redact(text, want):
     ],
 )
 def test_redact_leaves_lookalikes(text):
-    assert elephant.redact(text) == text
+    assert goldfish.redact(text) == text
 
 
 def test_ingest_redacts(env):
@@ -409,7 +418,7 @@ def test_ingest_redacts(env):
 
 
 def test_schema_reapplied_only_when_changed(env, monkeypatch):
-    elephant.connect().execute("DROP VIEW memory")
-    assert not elephant.connect().execute("SELECT 1 FROM sqlite_master WHERE name='memory'").fetchone()
-    monkeypatch.setattr(elephant, "SCHEMA", elephant.SCHEMA + "\n")
-    assert elephant.connect().execute("SELECT 1 FROM sqlite_master WHERE name='memory'").fetchone()
+    goldfish.connect().execute("DROP VIEW memory")
+    assert not goldfish.connect().execute("SELECT 1 FROM sqlite_master WHERE name='memory'").fetchone()
+    monkeypatch.setattr(goldfish, "SCHEMA", goldfish.SCHEMA + "\n")
+    assert goldfish.connect().execute("SELECT 1 FROM sqlite_master WHERE name='memory'").fetchone()

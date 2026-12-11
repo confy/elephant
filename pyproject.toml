@@ -1,5 +1,5 @@
 [project]
-name = "elephant"
+name = "goldfish"
 version = "0.4.0"
 description = "Search and read past Claude Code sessions from a SQLite copy of the transcripts"
 readme = "README.md"
@@ -7,14 +7,14 @@ license = "MIT"
 requires-python = ">=3.11"
 
 [project.scripts]
-elephant = "elephant:main"
+goldfish = "goldfish:main"
 
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["elephant"]
+py-modules = ["goldfish"]
 
 [dependency-groups]
 dev = ["pytest", "ruff"]

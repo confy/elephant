@@ -1,19 +1,19 @@
 ---
-name: elephant
+name: goldfish
 description: Search and read past Claude Code sessions, every transcript kept in SQLite. Use when the user refers to earlier work ("last time", "we decided", "that flaky test"), when resuming a task, or before re-deriving something an earlier session probably already solved.
 ---
 
-# elephant
+# goldfish
 
 Every Claude Code session on this machine is in one SQLite DB: user and assistant messages, thinking, tool calls and tool output. The DB syncs on every call. `search` and `sessions` leave out the current session; `sql` and `read` include it.
 
 ## Commands
 
 ```
-elephant search QUERY [-p CWD_OR_REPO] [-k text|thinking|tool_use|tool_result] [-r user|assistant] [--all] [-n 10]
-elephant read ID [-b 5] [-a 15] [--full]
-elephant sessions [-p CWD_OR_REPO] [-n 20]
-elephant sql "SELECT ..."
+goldfish search QUERY [-p CWD_OR_REPO] [-k text|thinking|tool_use|tool_result] [-r user|assistant] [--all] [-n 10]
+goldfish read ID [-b 5] [-a 15] [--full]
+goldfish sessions [-p CWD_OR_REPO] [-n 20]
+goldfish sql "SELECT ..."
 ```
 
 - Start with `search`, then `read` the ids that look right. `read` shows the events around an id in the same session.
@@ -35,7 +35,7 @@ sessions(id, parent, cwd, branch, title, last_prompt, started, ended)  -- parent
 events(id, session_id, ts, role, kind, tool, text, ref)  -- kind: text|thinking|tool_use|tool_result
                                                           -- ref pairs a tool_use with its tool_result
 events_fts(prose, tool)                              -- FTS5 over events.text, tool calls and output in tool, rowid = events.id
-recalls(event_id, session_id, ts)                    -- each `elephant read ID` an agent ran
+recalls(event_id, session_id, ts)                    -- each `goldfish read ID` an agent ran
 repos(cwd, repo)                                     -- repo is org/name, or the repo path if it has no remote
 tickets(session_id, key, ts)                         -- view: ticket keys of known projects, ts = first mention
 ticket_mentions(session_id, key, ts, branch)         -- every key-shaped match, branch = 1 if a git branch named it

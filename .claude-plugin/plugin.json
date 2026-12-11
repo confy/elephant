@@ -1,5 +1,5 @@
 {
-  "name": "elephant",
+  "name": "goldfish",
   "description": "Search and read past Claude Code sessions from a SQLite copy of the transcripts",
   "author": {
     "name": "Adrian McFarlane"
