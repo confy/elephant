@@ -1,5 +1,5 @@
 ---
-name: goldfish
+name: memory
 description: Search and read past Claude Code sessions, every transcript kept in SQLite. Use when the user refers to earlier work ("last time", "we decided", "that flaky test"), when resuming a task, or before re-deriving something an earlier session probably already solved.
 ---
 

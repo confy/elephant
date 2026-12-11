@@ -21,7 +21,7 @@ claude plugin marketplace add confy/goldfish
 claude plugin install goldfish@goldfish
 ```
 
-The plugin adds the `goldfish` skill and command, and a SessionStart hook. The first session after install backfills every existing transcript.
+The plugin adds the `goldfish:memory` skill, the `goldfish` command, and a SessionStart hook. The first session after install backfills every existing transcript.
 
 To use Goldfish in place of Claude Code's auto memory, add this to `~/.claude/settings.json`:
 
@@ -40,7 +40,7 @@ goldfish sessions -p myrepo              # session titles, newest first
 goldfish sql "SELECT * FROM outcomes"    # read-only SQL
 ```
 
-[skills/goldfish/SKILL.md](skills/goldfish/SKILL.md) lists every flag and the schema.
+[skills/memory/SKILL.md](skills/memory/SKILL.md) lists every flag and the schema.
 
 ## Data
 
